@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1043" height="404" viewBox="0 0 1043 404" role="img" aria-label="Detalle de un hallazgo: dónde estaba el archivo y dónde más aparece">
+<style></style>
+<rect x="0.5" y="0.5" width="1042" height="403" rx="8" fill="#0c0c0c" stroke="#2a2a2a"/>
+<path d="M8.5 0.5H1034.5a8 8 0 0 1 8 8V36H0.5V8.5a8 8 0 0 1 8-8z" fill="#1c1c1c"/>
+<path d="M12 36V14a6 6 0 0 1 6-6H314a6 6 0 0 1 6 6V36z" fill="#0c0c0c"/>
+<text x="26" y="27" fill="#5a9bff" font-family="Consolas,Menlo,monospace" font-size="12" font-weight="700">&gt;_</text>
+<text x="48" y="27" fill="#d6d6d6" font-family="Segoe UI,system-ui,-apple-system,sans-serif" font-size="12.5">Administrador: Windows PowerShell</text>
+<g stroke="#9a9a9a" stroke-width="1.1" fill="none"><path d="M901 18.5h10"/><rect x="951.5" y="13.5" width="9" height="9"/><path d="M1002 13l10 10M1012 13l-10 10"/></g>
+<g font-family="Cascadia Mono,Consolas,SFMono-Regular,Menlo,DejaVu Sans Mono,monospace" font-size="14">
+<g><text x="26" y="74" xml:space="preserve"><tspan fill="#767676">SS iniciada 18:03:00 · DESKTOP-7QK2M · Windows 11 25H2 (26200.7462) · arranque 16:30:00</tspan></text></g>
+<g><text x="26" y="94" xml:space="preserve"><tspan fill="#cccccc">Minecraft: abierto desde 16:50:00, PID 21548</tspan></text></g>
+<g><text x="26" y="114" xml:space="preserve"></text></g>
+<g><text x="26" y="134" xml:space="preserve"><tspan fill="#cccccc" font-weight="700" text-decoration="underline">h</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">a</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">l</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">l</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">a</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">z</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">g</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">o</tspan><tspan fill="#cccccc" font-weight="700" text-decoration="underline">s</tspan><tspan fill="#767676"> · </tspan><tspan fill="#767676">línea de tiempo</tspan><tspan fill="#767676"> · </tspan><tspan fill="#767676">datos</tspan></text></g>
+<g><text x="26" y="154" xml:space="preserve"></text></g>
+<g><text x="26" y="174" xml:space="preserve"><tspan fill="#e74856" font-weight="700">ALTA · ghost client: E:\8F3C21AB.EXE ejecutado 5 veces, la última 44 min antes de la SS</tspan></text></g>
+<g><text x="26" y="194" xml:space="preserve"></text></g>
+<g><text x="26" y="214" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">Qué pasó</tspan><tspan fill="#cccccc">  E:\8F3C21AB.EXE se ejecutó 5 veces. Últimas veces: 17:18:22, 17:16:03, 17:05:38, 17:00:10, 16:58:01. Ya no  </tspan></text></g>
+<g><text x="26" y="234" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">        </tspan><tspan fill="#cccccc">  está en esa ruta.                                                                                           </tspan></text></g>
+<g><text x="26" y="254" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">Cuándo  </tspan><tspan fill="#cccccc">  17:18:22 · 44 min antes de la SS                                                                            </tspan></text></g>
+<g><text x="26" y="274" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">Dónde   </tspan><tspan fill="#cccccc">  E:\8F3C21AB.EXE · ya no está                                                                                </tspan></text></g>
+<g><text x="26" y="294" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">        </tspan><tspan fill="#cccccc">    copia en C:\Users\Steve\Downloads\tools\8f3c21ab.exe                                                      </tspan></text></g>
+<g><text x="26" y="314" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">Prueba  </tspan><tspan fill="#cccccc">  Prefetch 8F3C21AB.EXE-1A2B3C4D.pf                                                                           </tspan></text></g>
+<g><text x="26" y="334" xml:space="preserve"><tspan fill="#cccccc" font-weight="700">        </tspan><tspan fill="#cccccc">  al abrirse usó C:\USERS\STEVE\APPDATA\ROAMING\.GHOSTCL\CACHE                                                </tspan></text></g>
+<g><text x="26" y="354" xml:space="preserve"></text></g>
+<g><text x="26" y="374" xml:space="preserve"><tspan fill="#767676">↑↓ desplazar · esc volver · tab vista · e exportar · q salir</tspan></text></g>
+</g>
+</svg>

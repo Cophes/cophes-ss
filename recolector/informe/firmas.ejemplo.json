@@ -1,0 +1,15 @@
+{
+ "nota": "Formato de firmas.json.",
+ "clientes": [
+  {
+   "nombre": "Ejemplo",
+   "memoria": ["texto que solo aparece en la memoria del juego con el cliente inyectado"],
+   "dns": ["cliente.example"],
+   "mods": ["cliente-ejemplo"],
+   "carpetas": [".cliente-ejemplo"],
+   "paquetes": ["com/example/cliente"],
+   "firmantes": ["Empresa Ejemplo LLC"],
+   "canales": ["cliente-ejemplo."]
+  }
+ ]
+}

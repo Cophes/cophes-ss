@@ -1,0 +1,197 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"mcss/recolector/minecraftlogs"
+)
+
+// Carpetas de Minecraft y mods que figuran en sus logs.
+
+const (
+	diasLogs = 14
+	maxLogs  = 40
+)
+
+type EntradaJuego struct {
+	Nombre     string    `json:"nombre"`
+	Carpeta    bool      `json:"carpeta"`
+	Modificado time.Time `json:"modificado"`
+}
+
+type ModLog struct {
+	ID           string `json:"id"`
+	Version      string `json:"version"`
+	EstadoEnJars string `json:"estado_en_jars"`
+}
+
+type LogJuego struct {
+	Archivo    string    `json:"archivo"`
+	Fuente     string    `json:"fuente"`
+	Estado     string    `json:"estado"`
+	Modificado time.Time `json:"modificado"`
+	Mods       []ModLog  `json:"mods"`
+	Error      string    `json:"error,omitempty"`
+}
+
+type Juego struct {
+	Ruta     string         `json:"ruta"`
+	Entradas []EntradaJuego `json:"entradas"`
+	Logs     []LogJuego     `json:"logs"`
+}
+
+var modsPresentes = map[string]bool{}
+
+// carpetasJuego: .minecraft y las instancias de Prism, Modrinth y CurseForge de un perfil.
+func carpetasJuego(p string) []string {
+	res := []string{filepath.Join(p, "AppData", "Roaming", ".minecraft")}
+	for _, patron := range []string{
+		filepath.Join(p, ".lunarclient", "profiles", "*"),
+		filepath.Join(p, "AppData", "Roaming", "PrismLauncher", "instances", "*", ".minecraft"),
+		filepath.Join(p, "AppData", "Roaming", "PrismLauncher", "instances", "*", "minecraft"),
+		filepath.Join(p, "AppData", "Roaming", "ModrinthApp", "profiles", "*"),
+		filepath.Join(p, "curseforge", "minecraft", "Instances", "*"),
+	} {
+		m, _ := filepath.Glob(patron)
+		res = append(res, m...)
+	}
+	return res
+}
+
+func juego(s *Seccion) error {
+	var lista []Juego
+	limite := inicioSS.Add(-diasLogs * 24 * time.Hour)
+	for _, p := range perfiles() {
+		for _, dir := range carpetasJuego(p) {
+			ents, err := os.ReadDir(dir)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					s.Estado = "parcial"
+					s.add("NC", "no se pudo leer la carpeta del juego %s", dir)
+				}
+				continue
+			}
+			j := Juego{Ruta: dir}
+			var carpetas []string
+			errorEntrada := false
+			for _, e := range ents {
+				fi, err := e.Info()
+				if err != nil {
+					errorEntrada = true
+					continue
+				}
+				j.Entradas = append(j.Entradas, EntradaJuego{e.Name(), e.IsDir(), fi.ModTime()})
+				if e.IsDir() {
+					carpetas = append(carpetas, e.Name())
+				}
+			}
+			if errorEntrada {
+				s.Estado = "parcial"
+				s.add("NC", "no se pudieron leer algunos elementos de %s", dir)
+			}
+			logsDir := filepath.Join(dir, "logs")
+			var logs []string
+			archivosLog, err := os.ReadDir(logsDir)
+			if err != nil && !os.IsNotExist(err) {
+				s.Estado = "parcial"
+				s.add("NC", "no se pudo leer la carpeta de logs %s", logsDir)
+			}
+			for _, e := range archivosLog {
+				nombre := strings.ToLower(e.Name())
+				if e.IsDir() || !e.Type().IsRegular() || (!strings.HasSuffix(nombre, ".log") && !strings.HasSuffix(nombre, ".log.gz")) {
+					continue
+				}
+				logs = append(logs, filepath.Join(logsDir, e.Name()))
+			}
+			sort.Slice(logs, func(a, b int) bool { return modTime(logs[a]).After(modTime(logs[b])) })
+			listas := 0
+			for i, l := range logs {
+				if modTime(l).Before(limite) {
+					break
+				}
+				if i >= maxLogs {
+					s.Estado = "parcial"
+					s.add("NC", "Solo se revisaron los %d registros más recientes de %s", maxLogs, dir)
+					break
+				}
+				mods, err := modsDeLog(l)
+				if len(mods) == 0 && err == nil {
+					continue
+				}
+				estado := "historico"
+				if err != nil {
+					estado = "parcial"
+					s.Estado = "parcial"
+					s.add("NC", "lectura de lista de mods incompleta en %s: %v", l, err)
+				} else {
+					listas++
+				}
+				j.Logs = append(j.Logs, LogJuego{
+					Archivo: l, Fuente: "log", Estado: estado,
+					Modificado: modTime(l), Mods: mods,
+					Error: errorTexto(err),
+				})
+			}
+			lista = append(lista, j)
+			s.add("", "%s · carpetas: %s · %d logs con lista histórica de mods", dir, strings.Join(carpetas, ", "), listas)
+			vistos := map[string]bool{}
+			for _, l := range j.Logs {
+				for _, m := range l.Mods {
+					clave := m.ID + " " + m.Version
+					if vistos[clave] {
+						continue
+					}
+					vistos[clave] = true
+					estado := "sin ese ID entre los JAR analizados"
+					if m.EstadoEnJars == "encontrado_en_jars_analizados" {
+						estado = "mismo ID en disco"
+					}
+					switch m.ID {
+					case "minecraft", "java", "fabricloader", "forge", "neoforge":
+						estado = "entorno de juego"
+					}
+					s.add("", "%s · %s · último registro %s (%s)", clave, estado, filepath.Base(l.Archivo), l.Modificado.Format("02/01 15:04"))
+				}
+			}
+		}
+	}
+	s.Datos = lista
+	return nil
+}
+
+func convertirModsLog(mods []minecraftlogs.Mod) []ModLog {
+	out := make([]ModLog, 0, len(mods))
+	for _, m := range mods {
+		estado := "no_encontrado_en_jars_analizados"
+		if modsPresentes[strings.ToLower(m.ID)] {
+			estado = "encontrado_en_jars_analizados"
+		}
+		out = append(out, ModLog{ID: m.ID, Version: m.Version, EstadoEnJars: estado})
+	}
+	return out
+}
+
+func errorTexto(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func modTime(ruta string) time.Time {
+	fi, err := os.Stat(ruta)
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
+// modsDeLog: mods de las listas de inicio del registro.
+func modsDeLog(ruta string) ([]ModLog, error) {
+	mods, err := minecraftlogs.LeerMods(ruta)
+	return convertirModsLog(mods), err
+}
