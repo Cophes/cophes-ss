@@ -10,7 +10,7 @@ const textoPrioridad = "ALTA y MEDIA indican qué revisar primero.\nEl staff apl
 // Cabecera: las dos primeras lineas de la pantalla y del informe.
 func (r *Resultado) Cabecera() []string {
 	return []string{
-		fmt.Sprintf("SS iniciada %s · %s · %s · arranque %s · v%s", hora(r.Inicio), r.Equipo, r.Windows, horaDia(r.Arranque, r.Inicio), r.Version),
+		fmt.Sprintf("SS iniciada %s · %s · %s · arranque %s · v%s", hora(r.Inicio), r.Equipo, r.Sistema, horaDia(r.Arranque, r.Inicio), r.Version),
 		"Minecraft: " + r.Juego,
 	}
 }
@@ -26,7 +26,17 @@ func (r *Resultado) TituloVeredicto() string {
 
 func resumenCobertura(r *Resultado) string {
 	avisos := len(r.NoComprobado)
-	return fmt.Sprintf("COBERTURA · %d secciones registradas · %d avisos", len(r.Datos), avisos)
+	completas := 0
+	for _, b := range r.Datos {
+		if b.Estado == "ok" {
+			completas++
+		}
+	}
+	resumen := fmt.Sprintf("COBERTURA · %d/%d secciones completas · %d avisos", completas, len(r.Datos), avisos)
+	if r.Plataforma == "linux" {
+		resumen += " · sin lectura de memoria"
+	}
+	return resumen
 }
 
 func estadoLectura(estado string) string {
@@ -96,7 +106,7 @@ func (r *Resultado) Detalle(h Hallazgo) [][2]string {
 
 func (r *Resultado) archivo(ruta string) *Archivo {
 	for i := range r.Archivos {
-		if strings.EqualFold(r.Archivos[i].Ruta, ruta) {
+		if r.Archivos[i].Ruta == ruta || r.Plataforma != "linux" && strings.EqualFold(r.Archivos[i].Ruta, ruta) {
 			return &r.Archivos[i]
 		}
 	}

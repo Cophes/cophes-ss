@@ -2,8 +2,9 @@
 package informe
 
 import (
-	"bytes"
+	"bufio"
 	"compress/gzip"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,6 +28,8 @@ type Hallazgo struct {
 	Prueba       []string
 	Seccion      string
 	Cliente      string
+	jar          *jarDisco
+	sha          string
 }
 
 // Evento es una fila de la linea de tiempo. Nivel: "ALTA", "MEDIA" o "" (contexto).
@@ -44,17 +48,17 @@ type Bloque struct {
 }
 
 type Resultado struct {
-	Version, Equipo, Windows string
-	Inicio, Arranque         time.Time
-	Juego                    string
-	Veredicto                string
-	Cliente                  string
-	Hallazgos                []Hallazgo
-	Linea                    []Evento
-	Archivos                 []Archivo
-	Revisado                 []string
-	NoComprobado             []string
-	Datos                    []Bloque
+	Version, Equipo, Sistema, Plataforma string
+	Inicio, Arranque                     time.Time
+	Juego                                string
+	Veredicto                            string
+	Cliente                              string
+	Hallazgos                            []Hallazgo
+	Linea                                []Evento
+	Archivos                             []Archivo
+	Revisado                             []string
+	NoComprobado                         []string
+	Datos                                []Bloque
 }
 
 // Archivo: la ruta principal de un hallazgo, si sigue ahi y donde mas aparece.
@@ -71,6 +75,7 @@ type Archivo struct {
 // Cliente: indicadores de un cheat.
 type Cliente struct {
 	Nombre    string   `json:"nombre"`
+	SHA256    []string `json:"sha256,omitempty"`
 	Memoria   []string `json:"memoria"`   // textos en la memoria de javaw
 	DNS       []string `json:"dns"`       // dominios (tambien subdominios)
 	Mods      []string `json:"mods"`      // id del mod en los logs del juego
@@ -78,6 +83,16 @@ type Cliente struct {
 	Paquetes  []string `json:"paquetes"`  // prefijos de paquetes de clases, con barras
 	Firmantes []string `json:"firmantes"` // quien firma su cargador
 	Canales   []string `json:"canales"`   // inicio del nombre de sus named pipes
+}
+
+func (cl Cliente) coincideSHA256(sha string) bool {
+	if len(sha) != 64 || len(cl.SHA256) == 0 {
+		return false
+	}
+	if _, err := hex.DecodeString(sha); err != nil {
+		return false
+	}
+	return slices.ContainsFunc(cl.SHA256, func(h string) bool { return strings.EqualFold(h, sha) })
 }
 
 type Firmas struct {
@@ -94,17 +109,35 @@ func LeerFirmas(ruta string) (*Firmas, error) {
 	return f, json.Unmarshal(b, f)
 }
 
+const maxInforme = 128 << 20
+
 // Abrir lee un SS-*.json o SS-*.json.gz.
 func Abrir(ruta string) ([]byte, error) {
-	b, err := os.ReadFile(ruta)
-	if err != nil || len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
-		return b, err
+	if st, err := os.Stat(ruta); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s no es un archivo", ruta)
 	}
-	z, err := gzip.NewReader(bytes.NewReader(b))
+	f, err := os.Open(ruta)
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(z)
+	defer f.Close()
+	h := bufio.NewReader(f)
+	var entrada io.Reader = h
+	if cab, _ := h.Peek(2); len(cab) == 2 && cab[0] == 0x1f && cab[1] == 0x8b {
+		z, err := gzip.NewReader(h)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		entrada = z
+	}
+	b, err := io.ReadAll(io.LimitReader(entrada, maxInforme+1))
+	if len(b) > maxInforme {
+		return nil, fmt.Errorf("el informe excede 128 MiB descomprimido")
+	}
+	return b, err
 }
 
 // Campos del JSON del recolector que usan las reglas.
@@ -114,6 +147,7 @@ type hallazgoCrudo struct {
 	Texto string    `json:"texto"`
 	Hora  time.Time `json:"hora"`
 	Rutas []string  `json:"rutas"`
+	SHA   string    `json:"sha256"`
 }
 
 type seccionCruda struct {
@@ -121,17 +155,20 @@ type seccionCruda struct {
 	Estado    string          `json:"estado"`
 	Error     string          `json:"error"`
 	Ms        int64           `json:"ms"`
+	Fin       time.Time       `json:"fin"`
 	Hallazgos []hallazgoCrudo `json:"hallazgos"`
 	Datos     json.RawMessage `json:"datos"`
 }
 
 type crudo struct {
-	Version   string         `json:"version"`
-	Inicio    time.Time      `json:"ss_iniciada"`
-	Arranque  time.Time      `json:"arranque"`
-	Equipo    string         `json:"equipo"`
-	Windows   string         `json:"windows"`
-	Secciones []seccionCruda `json:"secciones"`
+	Version    string         `json:"version"`
+	Inicio     time.Time      `json:"ss_iniciada"`
+	Arranque   time.Time      `json:"arranque"`
+	Equipo     string         `json:"equipo"`
+	Windows    string         `json:"windows"`
+	Sistema    string         `json:"sistema"`
+	Plataforma string         `json:"plataforma"`
+	Secciones  []seccionCruda `json:"secciones"`
 }
 
 type procesoJava struct {
@@ -139,6 +176,7 @@ type procesoJava struct {
 	PID       uint32    `json:"pid"`
 	Ruta      string    `json:"ruta"`
 	Inicio    time.Time `json:"inicio"`
+	Perfil    *string   `json:"perfil"` // nil si el informe no lo registró
 }
 
 type archivoPF struct {
@@ -214,6 +252,9 @@ type analisis struct {
 	jars      map[string]jarDisco
 	ordenJars []jarDisco
 	juegos    map[uint32]bool
+	sesiones  []procesoJava
+	lectura   time.Time // cuándo terminó la lectura de los registros del juego
+	recientes int       // latest.log modificados desde que se abrió el juego
 }
 
 // Analizar arma el resultado. f puede ser nil.
@@ -222,14 +263,25 @@ func Analizar(datos []byte, f *Firmas) (*Resultado, error) {
 	if err := json.Unmarshal(datos, &a.c); err != nil {
 		return nil, fmt.Errorf("JSON de la SS ilegible: %w", err)
 	}
-	a.r = &Resultado{Version: a.c.Version, Equipo: a.c.Equipo, Windows: a.c.Windows, Inicio: a.c.Inicio, Arranque: a.c.Arranque}
+	if a.c.Sistema == "" {
+		a.c.Sistema = a.c.Windows
+	}
+	if a.c.Plataforma == "" {
+		a.c.Plataforma = "windows"
+	}
+	if a.c.Plataforma != "windows" && a.c.Plataforma != "linux" {
+		return nil, fmt.Errorf("plataforma de SS desconocida")
+	}
+	a.r = &Resultado{Version: a.c.Version, Equipo: a.c.Equipo, Sistema: a.c.Sistema, Plataforma: a.c.Plataforma, Inicio: a.c.Inicio, Arranque: a.c.Arranque}
 	a.secciones()
 	a.cobertura(f)
 	a.cargar()
 	a.inventario()
 	a.minecraft()
-	a.memoria(f)
-	a.javaSuelto()
+	if a.c.Plataforma == "windows" {
+		a.memoria(f)
+		a.javaSuelto()
+	}
 	if f != nil && !f.ejemplo {
 		a.firmas(f)
 	}
@@ -255,7 +307,9 @@ func (a *analisis) cargar() {
 	a.ordenJars = jars
 	a.jars = make(map[string]jarDisco, len(jars))
 	for _, j := range jars {
-		a.jars[strings.ToUpper(j.Ruta)] = j
+		if _, visto := a.jars[a.clave(j.Ruta)]; !visto || !j.Borrado {
+			a.jars[a.clave(j.Ruta)] = j
+		}
 	}
 }
 
@@ -292,7 +346,7 @@ func (a *analisis) secciones() {
 			case h.Nivel == "ALTA" || h.Nivel == "MEDIA":
 				alerta = true
 				a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: h.Nivel, Titulo: h.Texto, Que: h.Texto, Hora: h.Hora,
-					Rutas: h.Rutas, Seccion: s.Nombre, Prueba: []string{"sección " + s.Nombre}})
+					Rutas: h.Rutas, sha: h.SHA, Seccion: s.Nombre, Prueba: []string{"sección " + s.Nombre}})
 			default:
 				b.Lineas = append(b.Lineas, h.Texto)
 			}
@@ -332,7 +386,7 @@ var lanzadores = []struct{ marca, nombre string }{
 
 // lanzador: nombre del launcher dueno de la ruta, o "" si esta fuera de toda carpeta de juego.
 func lanzador(ruta string) string {
-	r := strings.ToLower(ruta)
+	r := strings.ToLower(strings.ReplaceAll(ruta, "/", `\`))
 	for _, l := range lanzadores {
 		if strings.Contains(r, l.marca) {
 			return l.nombre
@@ -360,6 +414,7 @@ func (a *analisis) minecraft() {
 		}
 		a.juegos[p.PID] = true
 		a.juego = p
+		a.sesiones = append(a.sesiones, p)
 		nombres = append(nombres, fmt.Sprintf("%s abierto desde %s, PID %d", nombre, hora(p.Inicio), p.PID))
 		if !p.Inicio.IsZero() {
 			a.extras = append(a.extras, Evento{Hora: p.Inicio, Texto: fmt.Sprintf("Inicio de %s (PID %d)", nombre, p.PID)})
@@ -368,7 +423,9 @@ func (a *analisis) minecraft() {
 	switch len(nombres) {
 	case 0:
 		a.r.Juego = "sin instancia identificada"
-		a.aviso("JAVAW: no se pudo vincular una instancia activa con la partida")
+		if !slices.ContainsFunc(a.r.NoComprobado, func(s string) bool { return strings.HasPrefix(s, "JAVAW: ") }) {
+			a.aviso("JAVAW: no se pudo vincular una instancia activa con la partida")
+		}
 	case 1:
 		if a.juego.Inicio.IsZero() || a.juego.Inicio.After(a.c.Inicio) {
 			a.aviso("JAVAW: hora de inicio desconocida o posterior a la SS")
@@ -423,9 +480,24 @@ func traducir(ruta string, vol map[string]string) string {
 	return ruta
 }
 
-func base(r string) string { return r[strings.LastIndex(r, `\`)+1:] }
+func (a *analisis) clave(r string) string {
+	if a.c.Plataforma == "linux" {
+		return r
+	}
+	return strings.ToUpper(r)
+}
+
+func (a *analisis) unir(dir string, partes ...string) string {
+	sep := `\`
+	if a.c.Plataforma == "linux" {
+		sep = "/"
+	}
+	return strings.TrimRight(dir, sep) + sep + strings.Join(partes, sep)
+}
+
+func base(r string) string { return r[strings.LastIndexAny(r, `\/`)+1:] }
 func dir(r string) string {
-	if i := strings.LastIndex(r, `\`); i >= 0 {
+	if i := strings.LastIndexAny(r, `\/`); i >= 0 {
 		return r[:i]
 	}
 	return ""
@@ -574,8 +646,20 @@ func (a *analisis) firmas(f *Firmas) {
 			Modificado time.Time `json:"modificado"`
 			Mods       []mod     `json:"mods"`
 		} `json:"logs"`
+		Latest time.Time `json:"latest_log"`
 	}
 	a.datos("JUEGO", &juegos)
+	a.lectura = a.c.Inicio
+	for _, s := range a.c.Secciones {
+		if s.Nombre == "JUEGO" && s.Fin.After(a.lectura) {
+			a.lectura = s.Fin
+		}
+	}
+	for _, j := range juegos {
+		if !a.juego.Inicio.IsZero() && !j.Latest.Before(a.juego.Inicio) && !j.Latest.After(a.lectura) {
+			a.recientes++
+		}
+	}
 	for _, cl := range f.Clientes {
 		a.cargadores(cl)
 	dominios:
@@ -592,51 +676,50 @@ func (a *analisis) firmas(f *Firmas) {
 			}
 		}
 		for _, id := range cl.Mods {
-			var logs, pruebas []string
-			var ultimo time.Time
+			// registros que mencionan el ID, por clase
+			var grupos [4]grupoRegistros
 			for _, j := range juegos {
 				for _, l := range j.Logs {
 					for _, m := range l.Mods {
-						if id != "" && strings.EqualFold(m.ID, id) {
-							ruta := l.Archivo
-							if base(ruta) == ruta && j.Ruta != "" {
-								ruta = strings.TrimRight(j.Ruta, `\`) + `\logs\` + ruta
-							}
-							logs = append(logs, ruta)
-							pruebas = append(pruebas, fmt.Sprintf("%s · %s %s · modificado %s", base(ruta), m.ID, m.Version, horaDia(l.Modificado, a.c.Inicio)))
-							if l.Modificado.After(ultimo) {
-								ultimo = l.Modificado
-							}
-							break
+						if id == "" || !strings.EqualFold(m.ID, id) {
+							continue
 						}
+						ruta := l.Archivo
+						if base(ruta) == ruta && j.Ruta != "" {
+							ruta = a.unir(j.Ruta, "logs", ruta)
+						}
+						g := &grupos[a.claseRegistro(ruta, l.Modificado)]
+						g.rutas = append(g.rutas, ruta)
+						g.pruebas = append(g.pruebas, fmt.Sprintf("%s · %s %s · modificado %s", base(ruta), m.ID, m.Version, horaDia(l.Modificado, a.c.Inicio)))
+						if l.Modificado.After(g.ultimo) {
+							g.ultimo = l.Modificado
+						}
+						break
 					}
 				}
 			}
-			if len(logs) == 0 {
-				continue
+			for clase, g := range grupos {
+				if len(g.rutas) > 0 {
+					a.agregarRegistro(clase, g, id, cl.Nombre)
+				}
 			}
-			a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "ALTA", Seccion: "JUEGO", Cliente: cl.Nombre, Rutas: logs, Hora: ultimo,
-				Titulo: fmt.Sprintf("ID %s asociado a %s · registros del juego: %d (último cambio %s)", id, cl.Nombre, len(logs), antesDe(ultimo, a.c.Inicio)),
-				Que:    fmt.Sprintf("El ID %s de la lista de mods coincide con %s.", id, cl.Nombre),
-				Prueba: pruebas})
 		}
 		for _, j := range juegos {
 			for _, e := range j.Entradas {
 				for _, c := range cl.Carpetas {
 					if e.Carpeta && c != "" && strings.EqualFold(e.Nombre, c) {
-						a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "ALTA", Seccion: "JUEGO", Cliente: cl.Nombre, Tipo: "Carpeta en disco", Limite: "El nombre de una carpeta no demuestra ejecución.", Rutas: []string{strings.TrimRight(j.Ruta, `\`) + `\` + e.Nombre},
+						a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "MEDIA", Seccion: "JUEGO", Cliente: cl.Nombre, Tipo: "Carpeta en disco", Limite: "El nombre de una carpeta no demuestra ejecución.", Rutas: []string{a.unir(j.Ruta, e.Nombre)},
 							Titulo: fmt.Sprintf("Carpeta %s asociada a %s en %s", e.Nombre, cl.Nombre, j.Ruta),
 							Que:    fmt.Sprintf("La carpeta del juego tiene una carpeta %s, cuyo nombre coincide con %s.", e.Nombre, cl.Nombre),
-							Prueba: []string{fmt.Sprintf("JUEGO: %s\\%s", j.Ruta, e.Nombre)}})
+							Prueba: []string{"JUEGO: " + a.unir(j.Ruta, e.Nombre)}})
 					}
 				}
 			}
 		}
 		for _, jar := range a.ordenJars {
-			var prueba []string
+			prueba := cl.coincidencias(jar)
 			for _, m := range jar.Mods {
 				if m.ID != "" && slices.ContainsFunc(cl.Mods, func(id string) bool { return strings.EqualFold(id, m.ID) }) {
-					prueba = append(prueba, "ID de mod coincidente · "+m.ID)
 					for _, j := range juegos {
 						for _, l := range j.Logs {
 							if slices.ContainsFunc(l.Mods, func(otro mod) bool {
@@ -649,19 +732,11 @@ func (a *analisis) firmas(f *Firmas) {
 					}
 				}
 			}
-		paquete:
-			for _, p := range jar.Paquetes {
-				for _, x := range cl.Paquetes {
-					if x != "" && (p == x || strings.HasPrefix(p, x+"/")) {
-						prueba = append(prueba, "Paquete de clases coincidente · "+p)
-						break paquete
-					}
-				}
-			}
 			if len(prueba) == 0 {
 				continue
 			}
-			a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "ALTA", Seccion: "JARS", Cliente: cl.Nombre, Rutas: []string{jar.Ruta},
+			tipo, limite := jar.uso()
+			a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "ALTA", Seccion: "JARS", Tipo: tipo, Limite: limite, Cliente: cl.Nombre, Rutas: []string{jar.Ruta}, jar: &jar,
 				Titulo: fmt.Sprintf("%s · contenido asociado a %s", base(jar.Ruta), cl.Nombre),
 				Que:    fmt.Sprintf("El contenido de %s coincide con indicadores de %s.", base(jar.Ruta), cl.Nombre),
 				Prueba: prueba})
@@ -677,11 +752,6 @@ func (a *analisis) cerrar() {
 		h := &r.Hallazgos[i]
 		a.contexto(h)
 		h.Hora = h.Hora.In(loc)
-		if h.Tipo == "Registro del juego" && !h.Hora.IsZero() && h.Hora.Before(a.juego.Inicio) {
-			h.Tipo = "Registro anterior al juego"
-			h.Nivel = "MEDIA"
-			h.Titulo = "Registro anterior · " + h.Titulo
-		}
 		if h.Tipo == "Ejecución anterior al juego" {
 			h.Nivel = "MEDIA"
 		}
@@ -715,19 +785,23 @@ func (a *analisis) cerrar() {
 		}
 	}
 	for i, nombre := range clientes {
-		anterior, disco := true, true
+		anterior, disco, soloRastros := true, true, true
 		for _, h := range r.Hallazgos {
 			if h.Cliente != nombre {
 				continue
 			}
 			anterior = anterior && (h.Tipo == "Registro anterior al juego" || h.Tipo == "Ejecución anterior al juego")
-			disco = disco && (h.Tipo == "En disco" || h.Tipo == "Carpeta en disco")
+			enDisco := h.Tipo == "En disco" || h.Tipo == "Carpeta en disco"
+			disco = disco && enDisco
+			soloRastros = soloRastros && (enDisco || h.Tipo == "Ejecución anterior al juego" || (h.esRegistroJuego() && h.Tipo != "Registro del juego"))
 		}
 		switch {
 		case anterior:
 			clientes[i] += " (solo registros anteriores al juego)"
 		case disco:
 			clientes[i] += " (solo en disco)"
+		case soloRastros:
+			clientes[i] += " (sin evidencia de uso actual)"
 		}
 	}
 	r.Cliente = strings.Join(clientes, ", ")
@@ -888,17 +962,22 @@ func (a *analisis) cargadores(cl Cliente) {
 	var javas []struct {
 		PID     uint32 `json:"pid"`
 		Handles []struct {
-			PID uint32 `json:"pid"`
+			PID    uint32 `json:"pid"`
+			Acceso string `json:"acceso"`
 		} `json:"handles_con_escritura"`
 	}
 	a.datos("JAVAW", &javas)
-	acceso := map[uint32]uint32{}
+	type permiso struct {
+		pid  uint32
+		tipo string
+	}
+	acceso := map[uint32]permiso{}
 	for _, j := range javas {
 		if !a.juegos[j.PID] {
 			continue
 		}
 		for _, h := range j.Handles {
-			acceso[h.PID] = j.PID
+			acceso[h.PID] = permiso{j.PID, PermisoJava(h.Acceso)}
 		}
 	}
 	for _, p := range a.procs {
@@ -910,8 +989,8 @@ func (a *analisis) cargadores(cl Cliente) {
 			Que:    fmt.Sprintf("%s (PID %d) está abierto desde las %s.", p.Ruta, p.PID, hora(p.Inicio)),
 			Prueba: []string{"Certificado a nombre de " + p.Firmante}}
 		if j, ok := acceso[p.PID]; ok {
-			h.Titulo += ", con acceso a la memoria de Minecraft"
-			h.Que += fmt.Sprintf(" Puede escribir en la memoria de Minecraft (PID %d).", j)
+			h.Titulo += ", con acceso al proceso de Minecraft"
+			h.Que += fmt.Sprintf(" El proceso %s (PID %d).", j.tipo, j.pid)
 		}
 		nuevo(h)
 	}
@@ -994,12 +1073,16 @@ func (a *analisis) enRaiz() {
 func (a *analisis) archivos() {
 	visto := map[string]int{}
 	for _, h := range a.r.Hallazgos {
-		if len(h.Rutas) == 0 || h.Tipo == "Registro del juego" || h.Tipo == "Registro anterior al juego" {
+		if len(h.Rutas) == 0 || h.esRegistroJuego() {
 			continue
 		}
 		ruta := h.Rutas[0]
-		u := strings.ToUpper(ruta)
-		if len(ruta) < 3 || ruta[1] != ':' {
+		u := a.clave(ruta)
+		jar, _ := a.jarDe(h)
+		if jar.Borrado {
+			u += "\x00"
+		}
+		if a.c.Plataforma == "linux" && !strings.HasPrefix(ruta, "/") || a.c.Plataforma != "linux" && (len(ruta) < 3 || ruta[1] != ':') {
 			continue
 		}
 		if i, ok := visto[u]; ok {
@@ -1012,14 +1095,18 @@ func (a *analisis) archivos() {
 			continue
 		}
 		visto[u] = len(a.r.Archivos)
-		a.r.Archivos = append(a.r.Archivos, Archivo{Ruta: ruta, Tipo: h.Tipo, Motivo: motivo(h), Nivel: h.Nivel, Cliente: h.Cliente, Estado: a.estado(ruta), Otras: a.otras(ruta)})
+		estado := a.estado(ruta)
+		if jar.Borrado {
+			estado = "borrado, abierto por Minecraft"
+		}
+		a.r.Archivos = append(a.r.Archivos, Archivo{Ruta: ruta, Tipo: h.Tipo, Motivo: motivo(h), Nivel: h.Nivel, Cliente: h.Cliente, Estado: estado, Otras: a.otras(ruta, jar.SHA256)})
 	}
 }
 
 // estado: lo que se sabe de la ruta ahora mismo; "" si ninguna seccion la vio.
 func (a *analisis) estado(ruta string) string {
-	u := strings.ToUpper(ruta)
-	igual := func(x string) bool { return strings.ToUpper(x) == u }
+	u := a.clave(ruta)
+	igual := func(x string) bool { return a.clave(x) == u }
 	for _, p := range a.procs {
 		if igual(p.Ruta) {
 			return fmt.Sprintf("abierto ahora (PID %d)", p.PID)
@@ -1038,7 +1125,7 @@ func (a *analisis) estado(ruta string) string {
 	if _, ok := a.jars[u]; ok {
 		return "sigue ahí"
 	}
-	b, d := strings.ToUpper(base(ruta)), strings.ToUpper(dir(ruta))
+	b, d := a.clave(base(ruta)), strings.ToUpper(dir(ruta))
 	for i := len(a.usn) - 1; i >= 0; i-- {
 		e := a.usn[i]
 		if strings.ToUpper(e.Nombre) != b || strings.ToUpper(e.Carpeta) != d {
@@ -1085,15 +1172,15 @@ func (a *analisis) estado(ruta string) string {
 }
 
 // otras: donde mas aparece un archivo con el mismo nombre: otras carpetas, renombrados y movidos.
-func (a *analisis) otras(ruta string) []string {
-	u, b := strings.ToUpper(ruta), strings.ToUpper(base(ruta))
+func (a *analisis) otras(ruta, hash string) []string {
+	u, b := a.clave(ruta), a.clave(base(ruta))
 	var r []string
 	add := func(s string) {
 		if len(r) < 6 && !slices.Contains(r, s) {
 			r = append(r, s)
 		}
 	}
-	mismo := func(x string) bool { return x != "" && strings.ToUpper(base(x)) == b && strings.ToUpper(x) != u }
+	mismo := func(x string) bool { return x != "" && a.clave(base(x)) == b && a.clave(x) != u }
 	for _, p := range a.pf.Archivos {
 		if x := a.rutaExe(p); mismo(x) && len(p.Ultimas) > 0 {
 			add(fmt.Sprintf("mismo nombre ejecutado desde %s (último %s)", x, horaDia(p.Ultimas[0], a.c.Inicio)))
@@ -1110,10 +1197,10 @@ func (a *analisis) otras(ruta string) []string {
 		}
 	}
 	for _, j := range a.ordenJars {
-		if strings.EqualFold(j.Ruta, ruta) {
+		if a.clave(j.Ruta) == u {
 			continue
 		}
-		if hash := a.jars[u].SHA256; len(hash) == 64 && strings.EqualFold(hash, j.SHA256) {
+		if len(hash) == 64 && strings.EqualFold(hash, j.SHA256) {
 			add("mismo SHA-256 en " + j.Ruta)
 		} else if mismo(j.Ruta) {
 			add("mismo nombre en " + j.Ruta)
@@ -1131,4 +1218,20 @@ func (a *analisis) otras(ruta string) []string {
 		}
 	}
 	return r
+}
+
+// PermisoJava interpreta la máscara de acceso registrada por Windows.
+func PermisoJava(mascara string) string {
+	n, err := strconv.ParseUint(mascara, 0, 32)
+	if err == nil {
+		switch n & 0x22 {
+		case 0x22:
+			return "puede escribir en la memoria de Minecraft y crear hilos"
+		case 0x20:
+			return "puede escribir en la memoria de Minecraft"
+		case 0x02:
+			return "puede crear hilos en Minecraft"
+		}
+	}
+	return "tiene acceso al proceso de Minecraft"
 }

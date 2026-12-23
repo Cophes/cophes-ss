@@ -172,3 +172,166 @@ func TestCobertura(t *testing.T) {
 		t.Fatal("se ignoró una sección ausente")
 	}
 }
+
+func TestPermisosDelProceso(t *testing.T) {
+	for _, c := range []struct {
+		mask             string
+		escritura, hilos bool
+	}{{"0x2", false, true}, {"0x20", true, false}, {"0x22", true, true}, {"", false, false}, {"0x400", false, false}} {
+		s := PermisoJava(c.mask)
+		if strings.Contains(s, "escribir") != c.escritura || strings.Contains(s, "crear hilos") != c.hilos {
+			t.Errorf("%s: %s", c.mask, s)
+		}
+	}
+}
+
+func TestHuellaDeReferencia(t *testing.T) {
+	sha := strings.Repeat("a1", 32)
+	b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "secciones": []any{map[string]any{
+		"nombre": "JARS", "estado": "ok", "datos": []any{map[string]any{"ruta": `C:\ejemplo.jar`, "sha256": sha}},
+	}}})
+	cl := Cliente{Nombre: "Ejemplo", SHA256: []string{strings.ToUpper(sha)}}
+	f := &Firmas{Clientes: []Cliente{cl}}
+	r, err := Analizar(b, f)
+	if err != nil || len(r.Hallazgos) != 1 || r.Hallazgos[0].Cliente != "Ejemplo" || !strings.Contains(r.Cliente, "solo en disco") {
+		t.Fatal("atribución de huella incorrecta")
+	}
+	if cl.coincideSHA256(sha[:63]) || cl.coincideSHA256(strings.Repeat("z", 64)) || cl.coincideSHA256(sha[:63]+"2") {
+		t.Fatal("coincidencia sin hash exacto")
+	}
+}
+
+func TestRegistrosDeSesionesDistintas(t *testing.T) {
+	f := &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Mods: []string{"ejemplo"}, Carpetas: []string{"ajustes-ejemplo"}}}}
+	for _, tc := range []struct {
+		nombre        string
+		procesos      int
+		archivos      []string
+		altas, medias int
+		resumen       string
+	}{
+		{"archivo comprimido al reiniciar", 1, []string{"2026-12-03-1.log.gz"}, 0, 2, "sin evidencia de uso actual"},
+		{"último registro sin juego", 0, []string{"latest.log"}, 0, 2, "sin evidencia de uso actual"},
+		{"varias instancias", 2, []string{"latest.log"}, 0, 2, "sin evidencia de uso actual"},
+		{"registro actual y comprimido más reciente", 1, []string{"latest.log", "2026-12-03-1.LOG.GZ"}, 1, 2, ""},
+		{"carpeta sola", 1, nil, 0, 1, "solo en disco"},
+	} {
+		t.Run(tc.nombre, func(t *testing.T) {
+			var java, logs []map[string]any
+			for i := 0; i < tc.procesos; i++ {
+				java = append(java, map[string]any{"pid": i + 7, "inicio": hace(15), "minecraft": true})
+			}
+			for i, n := range tc.archivos {
+				logs = append(logs, map[string]any{"archivo": "/juego/logs/" + n, "modificado": hace(3 - float64(i)), "mods": []mod{{ID: "ejemplo", Version: "1.2"}}})
+			}
+			b, err := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
+				{"nombre": "JAVAW", "estado": "ok", "datos": java},
+				{"nombre": "JARS", "estado": "ok", "datos": []any{}},
+				{"nombre": "JUEGO", "estado": "ok", "datos": []map[string]any{{"ruta": "/juego", "logs": logs, "entradas": []map[string]any{{"nombre": "ajustes-ejemplo", "carpeta": true}}}}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := Analizar(b, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(niveles(r, "ALTA")) != tc.altas || len(niveles(r, "MEDIA")) != tc.medias || len(r.Archivos) != 1 || !strings.Contains(r.Cliente, tc.resumen) {
+				t.Fatalf("clasificación errónea: %s, altas %v, medias %v, archivos %d", r.Cliente, niveles(r, "ALTA"), niveles(r, "MEDIA"), len(r.Archivos))
+			}
+			if tc.altas > 0 && (r.Cliente != "ClienteA" || !r.Hallazgos[0].Hora.Equal(hace(3)) || len(r.Hallazgos[0].Rutas) != 1 || base(r.Hallazgos[0].Rutas[0]) != "latest.log") {
+				t.Fatalf("la rotación alteró la evidencia reciente: %+v", r.Hallazgos[0])
+			}
+		})
+	}
+}
+
+func TestRegistroDeOtraInstancia(t *testing.T) {
+	f := &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Mods: []string{"ejemplo"}}}}
+	for perfil, altas := range map[string]int{"/juego/a": 1, "/juego/b": 0, "": 0} {
+		b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
+			{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{
+				{"pid": 7, "inicio": hace(15), "minecraft": true, "perfil": perfil}, {"pid": 8, "inicio": hace(9), "minecraft": true, "perfil": "/juego/c"}}},
+			{"nombre": "JUEGO", "estado": "ok", "datos": []map[string]any{{"ruta": "/juego/a", "logs": []map[string]any{
+				{"archivo": "/juego/a/logs/latest.log", "modificado": hace(3), "mods": []mod{{ID: "ejemplo"}}}}}}},
+		}})
+		r, err := Analizar(b, f)
+		if err != nil || len(niveles(r, "ALTA")) != altas {
+			t.Errorf("perfil %q: %v %v", perfil, err, niveles(r, "ALTA"))
+		}
+	}
+}
+
+func TestContenidoRenombrado(t *testing.T) {
+	cl := Cliente{Nombre: "ClienteA", Mods: []string{"ejemplo"}, Paquetes: []string{"demo/ejemplo"}}
+	for nombre, j := range map[string]jarDisco{
+		"mixins":  {Mods: []mod{{ID: "otro", Mixins: []string{"ejemplo.mixins.json"}}}},
+		"entrada": {Mods: []mod{{ID: "otro", Clases: []string{"demo.ejemplo.Main::init"}}}},
+		"interno": {Internos: []jarInterno{{Ruta: "META-INF/jars/x.jar", Mods: []mod{{ID: "ejemplo"}}}}},
+	} {
+		if len(cl.coincidencias(j)) != 1 {
+			t.Errorf("%s sin detectar", nombre)
+		}
+	}
+	if len(cl.coincidencias(jarDisco{Mods: []mod{{ID: "ejemplos", Mixins: []string{"ejemplos.mixins.json"}, Clases: []string{"demo.ejemplos.Main"}}}})) != 0 {
+		t.Error("coincidencia por prefijo parcial")
+	}
+	b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
+		{"nombre": "JARS", "estado": "ok", "datos": []map[string]any{{"ruta": "/tmp/x.jar", "borrado": true, "abierto": true, "mods": []mod{{ID: "ejemplo"}}}}},
+	}})
+	r, err := Analizar(b, &Firmas{Clientes: []Cliente{cl}})
+	if err != nil || r.Cliente != "ClienteA" || r.Archivos[0].Estado != "borrado, abierto por Minecraft" {
+		t.Fatalf("%v %+v", err, r)
+	}
+}
+
+func TestAbrirSoloArchivos(t *testing.T) {
+	if _, err := Abrir(t.TempDir()); err == nil {
+		t.Fatal("carpeta aceptada como informe")
+	}
+}
+
+func TestSesionUnicaSinPerfil(t *testing.T) {
+	f := &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Mods: []string{"ejemplo"}}}}
+	log := func(ruta string, min float64) map[string]any {
+		return map[string]any{"ruta": ruta, "latest_log": hace(min), "logs": []map[string]any{{"archivo": ruta + "/logs/latest.log", "modificado": hace(min), "mods": []mod{{ID: "ejemplo"}}}}}
+	}
+	for altas, juegos := range map[int][]map[string]any{
+		1: {log("/juego/a", 3), log("/juego/b", 90), {"ruta": "/juego/c", "latest_log": hace(-60)}},
+		0: {log("/juego/a", 3), {"ruta": "/juego/b", "latest_log": hace(4)}},
+	} {
+		b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
+			{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{{"pid": 7, "inicio": hace(15), "minecraft": true, "perfil": ""}}},
+			{"nombre": "JUEGO", "estado": "ok", "datos": juegos},
+		}})
+		r, err := Analizar(b, f)
+		if err != nil || len(niveles(r, "ALTA")) != altas {
+			t.Errorf("esperadas %d: %v %v", altas, err, niveles(r, "ALTA"))
+		}
+	}
+}
+
+func TestJarBorradoYReemplazado(t *testing.T) {
+	viejo, nuevo := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
+		{"nombre": "JAVAW", "estado": "ok", "hallazgos": []map[string]any{
+			{"nivel": "MEDIA", "texto": "opciones -javaagent al inicio: 1", "hora": hace(15), "rutas": []string{"/juego/x.jar"}}}},
+		{"nombre": "JARS", "estado": "ok", "hallazgos": []map[string]any{
+			{"nivel": "MEDIA", "texto": "x.jar declara un agente Java", "hora": hace(20), "sha256": viejo, "rutas": []string{"/juego/x.jar"}}},
+			"datos": []map[string]any{
+				{"ruta": "/juego/x.jar", "sha256": viejo, "borrado": true, "abierto": true, "mods": []mod{{ID: "ejemplo"}}},
+				{"ruta": "/juego/x.jar", "sha256": nuevo, "mods": []mod{{ID: "limpio"}}}}},
+	}})
+	r, err := Analizar(b, &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Mods: []string{"ejemplo"}}}})
+	if err != nil || len(r.Hallazgos) != 3 {
+		t.Fatalf("%v %+v", err, r)
+	}
+	for _, h := range r.Hallazgos {
+		if p := strings.Join(h.Prueba, "\n"); !strings.Contains(p, viejo) || strings.Contains(p, nuevo) || strings.Contains(p, "limpio") {
+			t.Errorf("%s: %s", h.Titulo, p)
+		}
+	}
+	if len(r.Archivos) != 1 || r.Archivos[0].Estado != "borrado, abierto por Minecraft" {
+		t.Errorf("%+v", r.Archivos)
+	}
+}

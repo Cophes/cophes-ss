@@ -2,6 +2,7 @@ package jarinfo
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
@@ -235,6 +236,84 @@ func TestFabricSoloMetadatosDeIdentificacion(t *testing.T) {
 	for _, omitido := range []string{"description", "authors", "contact", "dato omitido", "texto que no se conserva"} {
 		if strings.Contains(string(b), omitido) {
 			t.Errorf("se exportó el campo ajeno a la identificación %q: %s", omitido, b)
+		}
+	}
+}
+
+func TestJarInterno(t *testing.T) {
+	armar := func(entradas map[string]string) string {
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		for n, c := range entradas {
+			w, _ := z.Create(n)
+			w.Write([]byte(c))
+		}
+		z.Close()
+		return b.String()
+	}
+	interno := armar(map[string]string{"fabric.mod.json": `{"id":"oculto","entrypoints":{"client":["demo.Uno",{"adapter":"kotlin","value":"demo.Dos::init"}]}}`, "demo/Uno.class": "x"})
+	ruta := filepath.Join(t.TempDir(), "fuera.jar")
+	if err := os.WriteFile(ruta, []byte(armar(map[string]string{"META-INF/jars/dentro.jar": interno, "META-INF/jars/roto.jar": "roto"})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	i, err := Analizar(ruta)
+	if err != nil || len(i.Internos) != 1 || len(i.Errores) != 1 {
+		t.Fatalf("%v %+v", err, i)
+	}
+	if m := i.Internos[0].Mods; len(m) != 1 || m[0].ID != "oculto" || strings.Join(m[0].Clases, " ") != "demo.Uno demo.Dos::init" || i.Internos[0].Clases != 1 {
+		t.Fatalf("%+v", i.Internos[0])
+	}
+}
+
+func TestTieneJava(t *testing.T) {
+	for nombre, c := range map[string]struct {
+		archivos map[string]string
+		java     bool
+	}{
+		"recursos": {map[string]string{"assets/x.png": "x", "pack.mcmeta": "{}"}, false},
+		"clases":   {map[string]string{"a/B.class": "x"}, true},
+		"interno":  {map[string]string{"libs/x.jar": "x"}, true},
+	} {
+		b, err := os.ReadFile(escribirZip(t, "x.zip", c.archivos))
+		if err != nil || TieneJava(bytes.NewReader(b), int64(len(b))) != c.java {
+			t.Errorf("%s: %v", nombre, err)
+		}
+	}
+}
+
+func TestPresupuestoMetadatos(t *testing.T) {
+	info := Info{metadatos: maxLecturas - costeEntrada - 5}
+	b, err := os.ReadFile(escribirZip(t, "x.jar", map[string]string{"fabric.mod.json": `{"id":"demo"}`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	analizarContenido(zr, &info)
+	for range 2 * maxErrores {
+		info.fallo("demo")
+	}
+	if len(info.Mods) != 0 || len(info.Errores) != maxErrores {
+		t.Fatalf("mods %d, errores %d", len(info.Mods), len(info.Errores))
+	}
+}
+
+func TestManifiestoLargo(t *testing.T) {
+	largo := strings.Repeat("Name: a\r\nPremain-Class: b\r\n\r\n", maxMetadato/16)
+	for nombre, c := range map[string]struct {
+		texto           string
+		agente, errores bool
+	}{
+		"firmado":    {"Main-Class: a.B\r\n\r\n" + largo, false, false},
+		"agente":     {"premain-class: a.B\r\n\r\n" + largo, true, false},
+		"sólo CR":    {"Manifest-Version: 1.0\rAgent-Class: a.B\r", true, false},
+		"sin cierre": {"Main-Class: " + strings.Repeat("a", maxMetadato+1), false, true},
+	} {
+		info := analizarOK(t, escribirZip(t, "x.jar", map[string]string{"META-INF/MANIFEST.MF": c.texto}))
+		if info.DeclaraAgente() != c.agente || len(info.Errores) > 0 != c.errores {
+			t.Errorf("%s: agente %v, errores %v", nombre, info.DeclaraAgente(), info.Errores)
 		}
 	}
 }

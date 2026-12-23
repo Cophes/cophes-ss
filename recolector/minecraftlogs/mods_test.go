@@ -59,3 +59,17 @@ func TestLeerModsIncompleta(t *testing.T) {
 		t.Fatalf("mods=%+v, error=%v", mods, err)
 	}
 }
+
+func TestLeerModsOtroCargador(t *testing.T) {
+	for texto, falla := range map[string]bool{
+		"[10:00:00] [main/INFO]: Loading Minecraft 1.21 with Quilt Loader 0.27\n":                                                       true,
+		"[10:00:00] [main/INFO]: Loading 2 mods:\n| Index | Mod | ID |\n":                                                               true,
+		"[10:00:00] [main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher running: args [--launchTarget, forgeclient]\n": true,
+		"[10:00:00] [main/INFO]: Loading Minecraft 1.21 with Fabric Loader 0.16\n":                                                      false,
+		"[10:00:00] [Render thread/INFO]: Setting user: demo\n":                                                                         false,
+	} {
+		if mods, err := Leer(strings.NewReader(texto), false); len(mods) != 0 || (err != nil) != falla {
+			t.Errorf("%q: %v", texto, err)
+		}
+	}
+}

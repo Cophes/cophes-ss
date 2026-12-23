@@ -148,7 +148,7 @@ func TestFirmasDisco(t *testing.T) {
 			cuenta[h.Cliente]++
 		}
 	}
-	if cuenta["ClienteB"] != 2 || cuenta["ClienteC"] != 1 || len(r.Hallazgos) != 3 {
+	if cuenta["ClienteB"] != 1 || cuenta["ClienteC"] != 1 || len(r.Hallazgos) != 3 || r.Hallazgos[2].Tipo != "Carpeta en disco" || r.Hallazgos[2].Nivel != "MEDIA" {
 		t.Fatalf("ALTA por cliente %v, hallazgos %+v", cuenta, r.Hallazgos)
 	}
 }
@@ -156,7 +156,7 @@ func TestFirmasDisco(t *testing.T) {
 func TestLecturaParcial(t *testing.T) {
 	r, _ := Analizar(caso(false, nil, nil), nil)
 	if r.Veredicto != "ANÁLISIS INCOMPLETO" || len(r.Hallazgos) != 0 {
-		t.Fatalf("%q %q", r.TituloVeredicto(), r.Hallazgos)
+		t.Fatalf("%+v %+v", r.TituloVeredicto(), r.Hallazgos)
 	}
 	if strings.Join(r.Revisado, " ") != "PROCESOS JAVAW VENTANAS RASTROS BORRADOS (USN) PREFETCH BAM" {
 		t.Errorf("revisado %q", r.Revisado)
@@ -171,7 +171,7 @@ func TestInstaladorYLibreria(t *testing.T) {
 			c+`\USERS\JUGADOR\APPDATA\LOCAL\TEMP\JNA-123\JNA4567.DLL`)},
 		[]map[string]any{{"hora": hace(3.5), "tipo": "borrado_directo", "nombre": "jna4567.dll", "carpeta": `C:\Users\Jugador\AppData\Local\Temp\JNA-123`}}), nil)
 	if r.Veredicto != "HALLAZGOS" || len(niveles(r, "MEDIA")) != 2 {
-		t.Fatalf("%q %q", r.Veredicto, r.Hallazgos)
+		t.Fatalf("%+v %+v", r.Veredicto, r.Hallazgos)
 	}
 	if !strings.Contains(Texto(r), `C:\USERS\JUGADOR\DOWNLOADS\FABRIC-INSTALLER-1.0.1.JAR`) {
 		t.Errorf("volumen sin traducir: %q", niveles(r, "MEDIA"))

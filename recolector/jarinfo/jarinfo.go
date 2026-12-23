@@ -9,19 +9,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/textproto"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
-	maxArchivo  = 512 << 20
-	maxMetadato = 1 << 20
-	maxPaquetes = 500
-	maxMods     = 500
+	maxArchivo   = 512 << 20
+	maxMetadato  = 1 << 20
+	maxLecturas  = 32 << 20
+	costeEntrada = 1 << 10
+	maxErrores   = 100
+	maxPaquetes  = 2000
+	maxMods      = 500
+	maxInterno   = 64 << 20
+	maxInternos  = 128 << 20
+	numInternos  = 300
 )
 
 type Mod struct {
@@ -30,7 +39,18 @@ type Mod struct {
 	Nombre      string   `json:"nombre,omitempty"`
 	Version     string   `json:"version,omitempty"`
 	Entrypoints []string `json:"entrypoints,omitempty"`
+	Clases      []string `json:"clases_entrada,omitempty"`
 	Mixins      []string `json:"mixins,omitempty"`
+}
+
+// Interno: contenido de un JAR guardado dentro de otro.
+type Interno struct {
+	Ruta     string   `json:"ruta"`
+	SHA256   string   `json:"sha256"`
+	Clases   int      `json:"clases"`
+	Paquetes []string `json:"paquetes,omitempty"`
+	Mods     []Mod    `json:"mods,omitempty"`
+	Agente   bool     `json:"agente,omitempty"`
 }
 
 type Info struct {
@@ -44,9 +64,19 @@ type Info struct {
 	Paquetes          []string          `json:"paquetes"`
 	Nativos           []string          `json:"nativos,omitempty"`
 	Anidados          []string          `json:"anidados,omitempty"`
+	Internos          []Interno         `json:"internos,omitempty"`
 	Manifiesto        map[string]string `json:"manifiesto,omitempty"`
 	Mods              []Mod             `json:"mods,omitempty"`
 	Errores           []string          `json:"errores,omitempty"`
+
+	metadatos int64 // bytes de metadatos descomprimidos
+}
+
+// fallo anota un error de lectura.
+func (i *Info) fallo(s string) {
+	if len(i.Errores) < maxErrores {
+		i.Errores = append(i.Errores, s)
+	}
 }
 
 var manifestClaves = map[string]bool{
@@ -74,19 +104,31 @@ func EsZip(ruta string) bool {
 }
 
 func Analizar(ruta string) (*Info, error) {
-	st, err := os.Stat(ruta)
+	f, err := os.Open(ruta)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	return AnalizarAbierto(f, ruta)
+}
+
+// AnalizarAbierto lee metadatos y hashes del mismo archivo.
+func AnalizarAbierto(f *os.File, ruta string) (*Info, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("no es un archivo regular")
 	}
 	if st.Size() > maxArchivo {
 		return nil, fmt.Errorf("archivo demasiado grande: %d bytes", st.Size())
 	}
-	zr, err := zip.OpenReader(ruta)
+	zr, err := zip.NewReader(f, st.Size())
 	if err != nil {
 		return nil, err
 	}
-	defer zr.Close()
-	sha, sha256sum, err := hashesArchivo(ruta)
+	sha, sha256sum, err := hashesArchivo(io.NewSectionReader(f, 0, st.Size()))
 	if err != nil {
 		return nil, err
 	}
@@ -96,8 +138,32 @@ func Analizar(ruta string) (*Info, error) {
 		Tamano:            st.Size(),
 		SHA1:              sha,
 		SHA256:            sha256sum,
-		ExtensionEnganosa: ext != ".jar" && ext != ".zip",
+		ExtensionEnganosa: ext != ".jar" && ext != ".zip" && !strings.HasSuffix(strings.ToLower(ruta), ".jar.disabled"),
 	}
+	analizarContenido(zr, info)
+	analizarInternos(zr, info)
+	return info, nil
+}
+
+// TieneJava indica si un ZIP contiene clases, un manifiesto o JAR internos.
+func TieneJava(f io.ReaderAt, tam int64) bool {
+	zr, err := zip.NewReader(f, tam)
+	return err == nil && slices.ContainsFunc(zr.File, func(e *zip.File) bool {
+		return e.Name == "META-INF/MANIFEST.MF" || tieneSufijo(strings.ToLower(e.Name), ".class", ".jar")
+	})
+}
+
+// DeclaraAgente indica si el manifiesto define un agente Java.
+func (i *Info) DeclaraAgente() bool {
+	for _, k := range []string{"Premain-Class", "Agent-Class", "Launcher-Agent-Class"} {
+		if _, ok := i.Manifiesto[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func analizarContenido(zr *zip.Reader, info *Info) {
 	paquetes := map[string]bool{}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
@@ -111,21 +177,69 @@ func Analizar(ruta string) (*Info, error) {
 	}
 	sort.Strings(lista)
 	if len(lista) > maxPaquetes {
-		info.Errores = append(info.Errores, fmt.Sprintf("paquetes truncados: %d", len(lista)))
+		info.fallo(fmt.Sprintf("paquetes truncados: %d", len(lista)))
 		lista = lista[:maxPaquetes]
 	}
 	info.Paquetes = lista
-	return info, nil
 }
 
-func hashesArchivo(ruta string) (string, string, error) {
-	f, err := os.Open(ruta)
-	if err != nil {
-		return "", "", err
+// analizarInternos lee un nivel de JAR anidados con tope de descompresión.
+func analizarInternos(zr *zip.Reader, info *Info) {
+	restante, omitidos := int64(maxInternos), 0
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || !tieneSufijo(strings.ToLower(f.Name), ".jar") {
+			continue
+		}
+		tope := min(int64(maxInterno), restante)
+		if len(info.Internos) >= numInternos || f.UncompressedSize64 > uint64(tope) {
+			omitidos++
+			continue
+		}
+		data, err := leerEntrada(f, tope)
+		restante -= int64(len(data))
+		var interno *zip.Reader
+		if err == nil {
+			interno, err = zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		}
+		if err != nil {
+			info.fallo(f.Name + ": " + err.Error())
+			continue
+		}
+		sub := Info{metadatos: info.metadatos}
+		analizarContenido(interno, &sub)
+		info.metadatos = sub.metadatos
+		for _, e := range sub.Errores {
+			info.fallo(f.Name + ": " + e)
+		}
+		suma := sha256.Sum256(data)
+		info.Internos = append(info.Internos, Interno{Ruta: f.Name, SHA256: hex.EncodeToString(suma[:]), Clases: sub.Clases,
+			Paquetes: sub.Paquetes, Mods: sub.Mods, Agente: sub.DeclaraAgente()})
 	}
-	defer f.Close()
+	if omitidos > 0 {
+		info.fallo(fmt.Sprintf("%d JAR internos sin leer por tamaño o cantidad", omitidos))
+	}
+}
+
+func leerEntrada(f *zip.File, tope int64) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, tope+1))
+	if err == nil && int64(len(data)) > tope {
+		err = fmt.Errorf("tamaño excesivo")
+	}
+	return data, err
+}
+
+var buffersHash = sync.Pool{New: func() any { return new([64 << 10]byte) }}
+
+func hashesArchivo(f io.Reader) (string, string, error) {
 	h1, h256 := sha1.New(), sha256.New()
-	if _, err := io.Copy(io.MultiWriter(h1, h256), f); err != nil {
+	buf := buffersHash.Get().(*[64 << 10]byte)
+	defer buffersHash.Put(buf)
+	if _, err := io.CopyBuffer(io.MultiWriter(h1, h256), f, buf[:]); err != nil {
 		return "", "", err
 	}
 	return hex.EncodeToString(h1.Sum(nil)), hex.EncodeToString(h256.Sum(nil)), nil
@@ -166,7 +280,7 @@ func analizarEntrada(f *zip.File, info *Info, paquetes map[string]bool) {
 	case "mcmod.info":
 		parse = parseMcmod
 	case "META-INF/MANIFEST.MF":
-		if data, ok := leerMetadato(f, info); ok {
+		if data, ok := leerManifiesto(f, info); ok {
 			info.Manifiesto = parseManifest(data)
 		}
 		return
@@ -184,11 +298,11 @@ func analizarEntrada(f *zip.File, info *Info, paquetes map[string]bool) {
 	}
 	if len(mods) > restantes {
 		mods = mods[:restantes]
-		info.Errores = append(info.Errores, fmt.Sprintf("mods truncados: limite de %d", maxMods))
+		info.fallo(fmt.Sprintf("mods truncados: limite de %d", maxMods))
 	}
 	info.Mods = append(info.Mods, mods...)
 	if err != nil {
-		info.Errores = append(info.Errores, nombre+": "+err.Error())
+		info.fallo(nombre + ": " + err.Error())
 	}
 }
 
@@ -202,22 +316,38 @@ func tieneSufijo(s string, sufijos ...string) bool {
 }
 
 func leerMetadato(f *zip.File, info *Info) ([]byte, bool) {
-	if f.UncompressedSize64 > maxMetadato {
-		info.Errores = append(info.Errores, "metadato demasiado grande: "+f.Name)
+	tope := min(maxMetadato, maxLecturas-info.metadatos-costeEntrada)
+	if tope <= 0 || f.UncompressedSize64 > uint64(tope) {
+		info.fallo("metadato demasiado grande: " + f.Name)
 		return nil, false
 	}
-	rc, err := f.Open()
+	data, err := leerEntrada(f, tope)
+	info.metadatos += int64(len(data)) + costeEntrada
 	if err != nil {
-		info.Errores = append(info.Errores, f.Name+": "+err.Error())
-		return nil, false
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, maxMetadato))
-	if err != nil {
-		info.Errores = append(info.Errores, f.Name+": "+err.Error())
+		info.fallo(f.Name + ": " + err.Error())
 		return nil, false
 	}
 	return data, true
+}
+
+// leerManifiesto lee la sección principal del manifiesto.
+func leerManifiesto(f *zip.File, info *Info) ([]byte, bool) {
+	rc, err := f.Open()
+	if err != nil {
+		info.fallo(f.Name + ": " + err.Error())
+		return nil, false
+	}
+	defer rc.Close()
+	tope := max(0, min(maxMetadato, maxLecturas-info.metadatos-costeEntrada))
+	data, err := io.ReadAll(io.LimitReader(rc, tope))
+	info.metadatos += int64(len(data)) + costeEntrada
+	entero := err == nil && uint64(len(data)) == f.UncompressedSize64
+	data = bytes.ReplaceAll(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), []byte("\r"), []byte("\n"))
+	principal, _, cerrada := bytes.Cut(data, []byte("\n\n"))
+	if !cerrada && !entero {
+		info.fallo(f.Name + ": sección principal incompleta")
+	}
+	return principal, true
 }
 
 type fabricJSON struct {
@@ -239,6 +369,7 @@ func parseFabric(data []byte) ([]Mod, error) {
 		Nombre:      limpiarMetadata(f.Name, 256),
 		Version:     limpiarMetadata(f.Version, 128),
 		Entrypoints: claves(f.Entrypoints),
+		Clases:      clasesEntrada(f.Entrypoints),
 		Mixins:      mixinsFabric(f.Mixins),
 	}
 	if m.ID == "" {
@@ -287,6 +418,7 @@ func parseQuilt(data []byte) ([]Mod, error) {
 		Nombre:      limpiarMetadata(ql.Metadata.Name, 256),
 		Version:     limpiarMetadata(ql.Version, 128),
 		Entrypoints: claves(ql.Entrypoints),
+		Clases:      clasesEntrada(ql.Entrypoints),
 		Mixins:      mixinsQuilt(q.Mixin),
 	}
 	if m.ID == "" {
@@ -440,7 +572,6 @@ func parseManifest(data []byte) map[string]string {
 	todos := map[string]string{}
 	clave := ""
 	for _, linea := range strings.Split(string(data), "\n") {
-		linea = strings.TrimSuffix(linea, "\r")
 		if strings.HasPrefix(linea, " ") {
 			if clave != "" {
 				todos[clave] += linea[1:]
@@ -452,7 +583,7 @@ func parseManifest(data []byte) map[string]string {
 			clave = ""
 			continue
 		}
-		clave = strings.TrimSpace(linea[:i])
+		clave = textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(linea[:i]))
 		todos[clave] = strings.TrimSpace(linea[i+1:])
 	}
 	out := map[string]string{}
@@ -480,5 +611,32 @@ func claves(m map[string]json.RawMessage) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// clasesEntrada: clases que declaran los puntos de entrada del mod.
+func clasesEntrada(m map[string]json.RawMessage) []string {
+	var out []string
+	agregar := func(raw json.RawMessage) {
+		var clase string
+		var obj struct {
+			Value string `json:"value"`
+		}
+		if json.Unmarshal(raw, &clase) != nil && json.Unmarshal(raw, &obj) == nil {
+			clase = obj.Value
+		}
+		if clase = limpiarMetadata(clase, 256); clase != "" && len(out) < maxPaquetes {
+			out = append(out, clase)
+		}
+	}
+	for _, k := range claves(m) {
+		var lista []json.RawMessage
+		if json.Unmarshal(m[k], &lista) != nil {
+			lista = []json.RawMessage{m[k]}
+		}
+		for _, raw := range lista {
+			agregar(raw)
+		}
+	}
 	return out
 }

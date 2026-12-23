@@ -6,12 +6,9 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"golang.org/x/sys/windows"
 )
 
 // intro.gz: cuadros de Cophes en 3D.
@@ -41,12 +38,7 @@ func cuadrosIntro() (int, int, []string, error) {
 
 // intro: Cophes en 3D y el link del portafolio, centrados en la consola.
 func intro() {
-	var info windows.ConsoleScreenBufferInfo
-	if windows.GetConsoleScreenBufferInfo(windows.Handle(os.Stdout.Fd()), &info) != nil {
-		return
-	}
-	cols := int(info.Window.Right-info.Window.Left) + 1
-	filas := int(info.Window.Bottom-info.Window.Top) + 1
+	cols, filas := dimensiones()
 	ancho, alto, cuadros, err := cuadrosIntro()
 	if err != nil || cols < ancho || filas < alto+3 {
 		return

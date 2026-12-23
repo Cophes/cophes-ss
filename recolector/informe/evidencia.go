@@ -12,6 +12,19 @@ type mod struct {
 	Nombre   string `json:"nombre"`
 	Version  string `json:"version"`
 	Cargador string `json:"cargador"`
+
+	Clases []string `json:"clases_entrada"`
+	Mixins []string `json:"mixins"`
+}
+
+// jarInterno: contenido de un JAR guardado dentro de otro.
+type jarInterno struct {
+	Ruta     string   `json:"ruta"`
+	SHA256   string   `json:"sha256"`
+	Mods     []mod    `json:"mods"`
+	Paquetes []string `json:"paquetes"`
+	Clases   int      `json:"clases"`
+	Agente   bool     `json:"agente"`
 }
 
 type jarDisco struct {
@@ -23,6 +36,60 @@ type jarDisco struct {
 	Nativos    []string          `json:"nativos"`
 	Anidados   []string          `json:"anidados"`
 	Manifiesto map[string]string `json:"manifiesto"`
+	Internos   []jarInterno      `json:"internos"`
+	Abierto    bool              `json:"abierto"`
+	Borrado    bool              `json:"borrado"`
+}
+
+// uso: tipo y límite de un JAR según Minecraft lo tuviera abierto o no.
+func (j jarDisco) uso() (string, string) {
+	switch {
+	case j.Borrado:
+		return "JAR borrado y abierto", "Minecraft conserva abierto un archivo que ya no está en su carpeta. Una actualización también puede dejarlo así."
+	case j.Abierto:
+		return "Abierto por Minecraft", "Minecraft tenía el archivo abierto. No indica qué funciones se usaron."
+	}
+	return "En disco", "La presencia del archivo o carpeta no demuestra que se haya usado."
+}
+
+// coincidencias compara un JAR y sus JAR internos con los indicadores del cliente.
+func (cl Cliente) coincidencias(j jarDisco) []string {
+	prueba := cl.contenido(jarInterno{SHA256: j.SHA256, Mods: j.Mods, Paquetes: j.Paquetes})
+	for _, i := range j.Internos {
+		for _, p := range cl.contenido(i) {
+			prueba = append(prueba, "JAR interno "+base(i.Ruta)+" · "+p)
+		}
+	}
+	return prueba
+}
+
+func (cl Cliente) contenido(j jarInterno) []string {
+	var prueba []string
+	if cl.coincideSHA256(j.SHA256) {
+		prueba = append(prueba, "SHA-256 idéntico al del JAR de referencia")
+	}
+	enPaquete := func(p string) bool {
+		return slices.ContainsFunc(cl.Paquetes, func(x string) bool { return x != "" && (p == x || strings.HasPrefix(p, x+"/")) })
+	}
+	for _, m := range j.Mods {
+		if m.ID != "" && slices.ContainsFunc(cl.Mods, func(id string) bool { return strings.EqualFold(id, m.ID) }) {
+			prueba = append(prueba, "ID de mod coincidente · "+m.ID)
+		}
+		if i := slices.IndexFunc(m.Mixins, func(x string) bool {
+			return slices.ContainsFunc(cl.Mods, func(id string) bool {
+				return id != "" && strings.HasPrefix(strings.ToLower(base(x)), strings.ToLower(id)+".")
+			})
+		}); i >= 0 {
+			prueba = append(prueba, "Configuración de mixins coincidente · "+base(m.Mixins[i]))
+		}
+		if i := slices.IndexFunc(m.Clases, func(c string) bool { return enPaquete(strings.ReplaceAll(c, ".", "/")) }); i >= 0 {
+			prueba = append(prueba, "Clase de entrada coincidente · "+m.Clases[i])
+		}
+	}
+	if i := slices.IndexFunc(j.Paquetes, enPaquete); i >= 0 {
+		prueba = append(prueba, "Paquete de clases coincidente · "+j.Paquetes[i])
+	}
+	return prueba
 }
 
 func (a *analisis) aviso(s string) {
@@ -37,7 +104,11 @@ func (a *analisis) cobertura(f *Firmas) {
 	if a.c.Inicio.IsZero() {
 		a.aviso("Falta la hora de inicio de la SS")
 	}
-	for _, nombre := range seccionesEsperadas {
+	esperadas := seccionesEsperadas
+	if a.c.Plataforma == "linux" {
+		esperadas = []string{"JAVAW", "JARS", "JUEGO"}
+	}
+	for _, nombre := range esperadas {
 		if !slices.ContainsFunc(a.c.Secciones, func(s seccionCruda) bool { return strings.HasPrefix(s.Nombre, nombre) }) {
 			a.aviso(nombre + ": sección ausente")
 		}
@@ -63,6 +134,24 @@ func (a *analisis) horaEjecucion(horas []time.Time) time.Time {
 	return hora
 }
 
+// jarDe: JAR al que se refiere un hallazgo.
+func (a *analisis) jarDe(h Hallazgo) (jarDisco, bool) {
+	if h.jar != nil {
+		return *h.jar, true
+	}
+	if len(h.Rutas) == 0 {
+		return jarDisco{}, false
+	}
+	k := a.clave(h.Rutas[0])
+	for _, j := range a.ordenJars {
+		if a.clave(j.Ruta) == k && (h.sha != "" && j.SHA256 == h.sha || h.Seccion == "JAVAW" && j.Abierto) {
+			return j, true
+		}
+	}
+	j, ok := a.jars[k]
+	return j, ok
+}
+
 func (a *analisis) contexto(h *Hallazgo) {
 	if h.Tipo == "" {
 		switch h.Seccion {
@@ -73,19 +162,22 @@ func (a *analisis) contexto(h *Hallazgo) {
 			case strings.Contains(h.Titulo, "archivo ausente"):
 				h.Tipo = "Referencia a un JAR"
 				h.Limite = "Una ruta puede quedar en memoria sin que se haya cargado el archivo."
-			case strings.Contains(h.Titulo, "puede escribir"):
+			case strings.Contains(h.Titulo, "puede escribir"), strings.Contains(h.Titulo, "puede crear hilos"):
 				h.Tipo = "Acceso al juego"
-				h.Limite = "El proceso tenía permiso para escribir. No se observó si lo usó."
+				h.Limite = "Se observó el permiso de acceso. No se comprobó si el proceso lo usó."
 			case strings.Contains(h.Titulo, "redirigida"):
 				h.Tipo = "Redirección de función"
 				h.Limite = "Programas de grabación y superposiciones también pueden redirigir funciones."
-			case strings.Contains(h.Titulo, "-javaagent"):
+			case strings.Contains(h.Titulo, "-javaagent"), strings.Contains(h.Titulo, "agente nativo"):
 				h.Tipo = "Agente Java"
 				h.Limite = "El argumento de inicio pide cargar un agente. No acredita qué hizo ni si la carga terminó."
 			}
 		case "JARS", "UBICACIONES":
-			h.Tipo = "En disco"
-			h.Limite = "La presencia del archivo o carpeta no demuestra que se haya usado."
+			h.Tipo, h.Limite = jarDisco{}.uso()
+			if len(h.Rutas) > 0 && h.Seccion == "JARS" {
+				j, _ := a.jarDe(*h)
+				h.Tipo, h.Limite = j.uso()
+			}
 		case "JUEGO":
 			h.Tipo = "Registro del juego"
 			h.Limite = "La fecha del registro es la de modificación. Puede corresponder a otra partida."
@@ -107,6 +199,16 @@ func (a *analisis) contexto(h *Hallazgo) {
 		case "VENTANAS":
 			h.Tipo = "Captura de pantalla"
 			h.Limite = "La configuración de captura no indica el contenido ni el uso de la ventana."
+		case "HISTORIAL":
+			h.Tipo = "Comando del historial"
+			h.Limite = "El historial indica que se escribió la orden. No confirma su resultado."
+		case "ENTORNO":
+			h.Tipo = "Entorno de la SS"
+			h.Limite = "La revisión no alcanza al equipo anfitrión."
+			if strings.HasPrefix(h.Titulo, "Ventana") {
+				h.Tipo = "Captura de pantalla"
+				h.Limite = "La configuración de captura no indica el contenido ni el uso de la ventana."
+			}
 		case "BAM":
 			h.Tipo = "Actividad registrada"
 			h.Limite = "La última actividad registrada no demuestra interacción con el juego."
@@ -124,8 +226,7 @@ func (a *analisis) contexto(h *Hallazgo) {
 		return
 	}
 	ruta := h.Rutas[0]
-	k := strings.ToUpper(ruta)
-	if j, ok := a.jars[k]; ok {
+	if j, ok := a.jarDe(*h); ok {
 		for _, m := range j.Mods {
 			h.Prueba = append(h.Prueba, strings.TrimSpace(fmt.Sprintf("Mod declarado (%s) %s %s · ID %s", m.Cargador, m.Nombre, m.Version, m.ID)))
 		}
@@ -186,7 +287,7 @@ func motivo(h Hallazgo) string {
 func (a *analisis) cambios() {
 	porRuta := map[string][]int{}
 	for i, h := range a.r.Hallazgos {
-		if len(h.Rutas) == 0 || h.Tipo == "Registro del juego" || h.Tipo == "Registro anterior al juego" {
+		if len(h.Rutas) == 0 || h.esRegistroJuego() {
 			continue
 		}
 		if ruta := h.Rutas[0]; len(ruta) > 2 && ruta[1] == ':' {
@@ -264,7 +365,8 @@ func (a *analisis) inventario() {
 			if len(j.Mods) == 0 {
 				continue
 			}
-			b.Lineas = append(b.Lineas, "En disco · "+j.Ruta)
+			tipo, _ := j.uso()
+			b.Lineas = append(b.Lineas, tipo+" · "+j.Ruta)
 			for _, m := range j.Mods {
 				b.Lineas = append(b.Lineas, fmt.Sprintf("  %s %s · ID %s · %s", m.Nombre, m.Version, m.ID, m.Cargador))
 			}
@@ -273,4 +375,86 @@ func (a *analisis) inventario() {
 			}
 		}
 	}
+}
+
+const (
+	registroReciente = iota
+	registroAnterior
+	registroComprimido
+	registroSinSesion
+)
+
+type grupoRegistros struct {
+	rutas, pruebas []string
+	ultimo         time.Time
+}
+
+func (h Hallazgo) esRegistroJuego() bool {
+	return h.Seccion == "JUEGO" && h.Tipo != "Carpeta en disco"
+}
+
+// sesionDe: instancia cuya carpeta de juego contiene el registro.
+func (a *analisis) sesionDe(ruta string) procesoJava {
+	con := false
+	var s procesoJava
+	limpia := func(r string) string {
+		if a.c.Plataforma != "linux" {
+			r = strings.ReplaceAll(r, "/", `\`)
+		}
+		return a.clave(strings.TrimRight(r, `\/`))
+	}
+	for _, p := range a.sesiones {
+		if p.Perfil == nil {
+			continue
+		}
+		con = true
+		if *p.Perfil != "" && limpia(*p.Perfil) == limpia(dir(dir(ruta))) && !p.Inicio.After(a.c.Inicio) && !p.Inicio.Before(s.Inicio) {
+			s = p
+		}
+	}
+	if !con || len(a.sesiones) == 1 && *a.sesiones[0].Perfil == "" && a.recientes == 1 {
+		return a.juego
+	}
+	return s
+}
+
+func (a *analisis) claseRegistro(ruta string, modificado time.Time) int {
+	inicio := a.sesionDe(ruta).Inicio
+	switch {
+	case strings.HasSuffix(strings.ToLower(ruta), ".log.gz"):
+		return registroComprimido
+	case inicio.IsZero() || modificado.IsZero() || modificado.After(a.lectura):
+		return registroSinSesion
+	case modificado.Before(inicio):
+		return registroAnterior
+	case !strings.EqualFold(base(ruta), "latest.log"):
+		return registroSinSesion
+	default:
+		return registroReciente
+	}
+}
+
+func (a *analisis) agregarRegistro(clase int, g grupoRegistros, id, cliente string) {
+	h := Hallazgo{
+		Nivel: "MEDIA", Seccion: "JUEGO", Cliente: cliente, Rutas: g.rutas, Hora: g.ultimo, Prueba: g.pruebas,
+		Titulo: fmt.Sprintf("ID %s asociado a %s · registros del juego: %d (último cambio %s)", id, cliente, len(g.rutas), antesDe(g.ultimo, a.c.Inicio)),
+		Que:    fmt.Sprintf("El ID %s de la lista de mods coincide con %s.", id, cliente),
+	}
+	switch clase {
+	case registroReciente:
+		h.Nivel = "ALTA"
+	case registroAnterior:
+		h.Tipo = "Registro anterior al juego"
+		h.Limite = "El registro se modificó antes del inicio del juego."
+	case registroComprimido:
+		h.Tipo = "Registro archivado"
+		h.Limite = "La fecha puede ser la de compresión al reiniciar. Este archivo no identifica la sesión actual."
+	case registroSinSesion:
+		h.Tipo = "Registro sin sesión confirmada"
+		h.Limite = "No se pudo vincular esta lista de mods a una instancia activa concreta."
+	}
+	if h.Tipo != "" {
+		h.Titulo = h.Tipo + " · " + h.Titulo
+	}
+	a.r.Hallazgos = append(a.r.Hallazgos, h)
 }

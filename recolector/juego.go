@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -42,120 +43,135 @@ type Juego struct {
 	Ruta     string         `json:"ruta"`
 	Entradas []EntradaJuego `json:"entradas"`
 	Logs     []LogJuego     `json:"logs"`
+	Latest   time.Time      `json:"latest_log,omitzero"`
 }
 
 var modsPresentes = map[string]bool{}
 
-// carpetasJuego: .minecraft y las instancias de Prism, Modrinth y CurseForge de un perfil.
-func carpetasJuego(p string) []string {
-	res := []string{filepath.Join(p, "AppData", "Roaming", ".minecraft")}
-	for _, patron := range []string{
-		filepath.Join(p, ".lunarclient", "profiles", "*"),
-		filepath.Join(p, "AppData", "Roaming", "PrismLauncher", "instances", "*", ".minecraft"),
-		filepath.Join(p, "AppData", "Roaming", "PrismLauncher", "instances", "*", "minecraft"),
-		filepath.Join(p, "AppData", "Roaming", "ModrinthApp", "profiles", "*"),
-		filepath.Join(p, "curseforge", "minecraft", "Instances", "*"),
-	} {
-		m, _ := filepath.Glob(patron)
-		res = append(res, m...)
-	}
-	return res
-}
-
 func juego(s *Seccion) error {
 	var lista []Juego
 	limite := inicioSS.Add(-diasLogs * 24 * time.Hour)
-	for _, p := range perfiles() {
-		for _, dir := range carpetasJuego(p) {
-			ents, err := os.ReadDir(dir)
-			if err != nil {
-				if !os.IsNotExist(err) {
-					s.Estado = "parcial"
-					s.add("NC", "no se pudo leer la carpeta del juego %s", dir)
-				}
+	restantes := 160
+	for _, dir := range carpetasParaRevisar(s) {
+		ents, err := entradasJuego(dir, 2048)
+		if err != nil {
+			if !os.IsNotExist(err) || len(ents) > 0 {
+				s.Estado = "parcial"
+				s.add("NC", "no se pudo leer toda la carpeta del juego %s", dir)
+			}
+			if len(ents) == 0 {
 				continue
 			}
-			j := Juego{Ruta: dir}
-			var carpetas []string
-			errorEntrada := false
-			for _, e := range ents {
-				fi, err := e.Info()
-				if err != nil {
-					errorEntrada = true
-					continue
-				}
-				j.Entradas = append(j.Entradas, EntradaJuego{e.Name(), e.IsDir(), fi.ModTime()})
-				if e.IsDir() {
-					carpetas = append(carpetas, e.Name())
-				}
+		}
+		j := Juego{Ruta: dir}
+		var carpetas []string
+		errorEntrada := false
+		for _, e := range ents {
+			if !e.IsDir() && !conservarArchivosJuego {
+				continue
 			}
-			if errorEntrada {
+			fi, err := e.Info()
+			if err != nil {
+				errorEntrada = true
+				continue
+			}
+			j.Entradas = append(j.Entradas, EntradaJuego{e.Name(), e.IsDir(), fi.ModTime()})
+			if e.IsDir() {
+				carpetas = append(carpetas, e.Name())
+			}
+		}
+		if errorEntrada {
+			s.Estado = "parcial"
+			s.add("NC", "no se pudieron leer algunos elementos de %s", dir)
+		}
+		logsDir := filepath.Join(dir, "logs")
+		type logReciente struct {
+			ruta  string
+			fecha time.Time
+		}
+		var logs []logReciente
+		archivosLog, err := entradasJuego(logsDir, 4096)
+		if err != nil && !os.IsNotExist(err) {
+			s.Estado = "parcial"
+			s.add("NC", "no se pudo leer la carpeta de logs %s", logsDir)
+		}
+		for _, e := range archivosLog {
+			nombre := strings.ToLower(e.Name())
+			if e.IsDir() || !e.Type().IsRegular() || (!strings.HasSuffix(nombre, ".log") && !strings.HasSuffix(nombre, ".log.gz")) {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
 				s.Estado = "parcial"
-				s.add("NC", "no se pudieron leer algunos elementos de %s", dir)
+				continue
 			}
-			logsDir := filepath.Join(dir, "logs")
-			var logs []string
-			archivosLog, err := os.ReadDir(logsDir)
-			if err != nil && !os.IsNotExist(err) {
+			if nombre == "latest.log" {
+				j.Latest = fi.ModTime()
+			}
+			if !fi.ModTime().Before(limite) {
+				logs = append(logs, logReciente{filepath.Join(logsDir, e.Name()), fi.ModTime()})
+			}
+		}
+		sort.SliceStable(logs, func(a, b int) bool { return logs[a].fecha.After(logs[b].fecha) })
+		listas, otros := 0, 0
+		for i, log := range logs {
+			l := log.ruta
+			if restantes == 0 {
 				s.Estado = "parcial"
-				s.add("NC", "no se pudo leer la carpeta de logs %s", logsDir)
+				s.add("NC", "Se alcanzó el límite total de 160 registros del juego")
+				break
 			}
-			for _, e := range archivosLog {
-				nombre := strings.ToLower(e.Name())
-				if e.IsDir() || !e.Type().IsRegular() || (!strings.HasSuffix(nombre, ".log") && !strings.HasSuffix(nombre, ".log.gz")) {
+			if i >= maxLogs {
+				s.Estado = "parcial"
+				s.add("NC", "Solo se revisaron los %d registros más recientes de %s", maxLogs, dir)
+				break
+			}
+			restantes--
+			mods, err := modsDeLog(l)
+			if errors.Is(err, minecraftlogs.ErrCargador) {
+				otros++
+				continue
+			}
+			if len(mods) == 0 && err == nil {
+				continue
+			}
+			estado := "historico"
+			if err != nil {
+				estado = "parcial"
+				s.Estado = "parcial"
+				s.add("NC", "lectura de lista de mods incompleta en %s: %v", l, err)
+			} else {
+				listas++
+			}
+			j.Logs = append(j.Logs, LogJuego{
+				Archivo: l, Fuente: "log", Estado: estado,
+				Modificado: log.fecha, Mods: mods,
+				Error: errorTexto(err),
+			})
+		}
+		if otros > 0 {
+			s.Estado = "parcial"
+			s.add("NC", "%d registros de Quilt o Forge con otro formato de lista en %s", otros, dir)
+		}
+		lista = append(lista, j)
+		s.add("", "%s · carpetas: %s · %d logs con lista histórica de mods", dir, strings.Join(carpetas, ", "), listas)
+		vistos := map[string]bool{}
+		for _, l := range j.Logs {
+			for _, m := range l.Mods {
+				clave := m.ID + " " + m.Version
+				if vistos[clave] {
 					continue
 				}
-				logs = append(logs, filepath.Join(logsDir, e.Name()))
-			}
-			sort.Slice(logs, func(a, b int) bool { return modTime(logs[a]).After(modTime(logs[b])) })
-			listas := 0
-			for i, l := range logs {
-				if modTime(l).Before(limite) {
-					break
+				vistos[clave] = true
+				estado := "sin ese ID entre los JAR analizados"
+				if m.EstadoEnJars == "encontrado_en_jars_analizados" {
+					estado = "mismo ID en disco"
 				}
-				if i >= maxLogs {
-					s.Estado = "parcial"
-					s.add("NC", "Solo se revisaron los %d registros más recientes de %s", maxLogs, dir)
-					break
+				switch m.ID {
+				case "minecraft", "java", "fabricloader", "forge", "neoforge":
+					estado = "entorno de juego"
 				}
-				mods, err := modsDeLog(l)
-				if len(mods) == 0 && err == nil {
-					continue
-				}
-				estado := "historico"
-				if err != nil {
-					estado = "parcial"
-					s.Estado = "parcial"
-					s.add("NC", "lectura de lista de mods incompleta en %s: %v", l, err)
-				} else {
-					listas++
-				}
-				j.Logs = append(j.Logs, LogJuego{
-					Archivo: l, Fuente: "log", Estado: estado,
-					Modificado: modTime(l), Mods: mods,
-					Error: errorTexto(err),
-				})
-			}
-			lista = append(lista, j)
-			s.add("", "%s · carpetas: %s · %d logs con lista histórica de mods", dir, strings.Join(carpetas, ", "), listas)
-			vistos := map[string]bool{}
-			for _, l := range j.Logs {
-				for _, m := range l.Mods {
-					clave := m.ID + " " + m.Version
-					if vistos[clave] {
-						continue
-					}
-					vistos[clave] = true
-					estado := "sin ese ID entre los JAR analizados"
-					if m.EstadoEnJars == "encontrado_en_jars_analizados" {
-						estado = "mismo ID en disco"
-					}
-					switch m.ID {
-					case "minecraft", "java", "fabricloader", "forge", "neoforge":
-						estado = "entorno de juego"
-					}
-					s.add("", "%s · %s · último registro %s (%s)", clave, estado, filepath.Base(l.Archivo), l.Modificado.Format("02/01 15:04"))
-				}
+				s.add("", "%s · %s · último registro %s (%s)", clave, estado, filepath.Base(l.Archivo), l.Modificado.Format("02/01 15:04"))
 			}
 		}
 	}
@@ -182,16 +198,13 @@ func errorTexto(err error) string {
 	return err.Error()
 }
 
-func modTime(ruta string) time.Time {
-	fi, err := os.Stat(ruta)
-	if err != nil {
-		return time.Time{}
-	}
-	return fi.ModTime()
-}
-
 // modsDeLog: mods de las listas de inicio del registro.
 func modsDeLog(ruta string) ([]ModLog, error) {
-	mods, err := minecraftlogs.LeerMods(ruta)
+	f, err := abrirLog(ruta)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	mods, err := minecraftlogs.Leer(f, strings.HasSuffix(strings.ToLower(ruta), ".gz"))
 	return convertirModsLog(mods), err
 }

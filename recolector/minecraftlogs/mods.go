@@ -3,6 +3,7 @@ package minecraftlogs
 import (
 	"bufio"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,12 +17,20 @@ const (
 	maxMods   = 300
 )
 
+var (
+	errSinEntradas = errors.New("lista de mods sin entradas reconocibles")
+	ErrCargador    = errors.New("lista de mods de Quilt o Forge en otro formato")
+)
+
 type Mod struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
 }
 
 var inicioLista = regexp.MustCompile(`^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] \[[^]\r\n]+/INFO\]: Loading ([0-9]+) mods:$`)
+
+// Cargadores cuya lista usa otro formato.
+var otroCargador = regexp.MustCompile(`(?i)(with (Quilt) Loader|\b(NeoForge|Forge) mod loading, version|ModLauncher running: args .*--launchTarget,? (neoforge|forge)client)`)
 
 // LeerMods: identificadores y versiones de la lista de mods de Fabric.
 func LeerMods(ruta string) ([]Mod, error) {
@@ -30,8 +39,13 @@ func LeerMods(ruta string) ([]Mod, error) {
 		return nil, err
 	}
 	defer f.Close()
-	var r io.Reader = f
-	if strings.HasSuffix(strings.ToLower(ruta), ".gz") {
+	return Leer(f, strings.HasSuffix(strings.ToLower(ruta), ".gz"))
+}
+
+// Leer interpreta la lista de mods de un registro ya abierto.
+func Leer(f io.Reader, comprimido bool) ([]Mod, error) {
+	r := f
+	if comprimido {
 		g, err := gzip.NewReader(f)
 		if err != nil {
 			return nil, err
@@ -39,10 +53,12 @@ func LeerMods(ruta string) ([]Mod, error) {
 		defer g.Close()
 		r = g
 	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), maxLinea)
+	tope := &io.LimitedReader{R: r, N: 2 << 20}
+	sc := bufio.NewScanner(tope)
+	sc.Buffer(make([]byte, 0, 4096), maxLinea)
 	var mods []Mod
 	dentro, invalida := false, false
+	cargador := false
 	leidas := 0
 	for leidas < maxLineas && sc.Scan() {
 		leidas++
@@ -50,6 +66,7 @@ func LeerMods(ruta string) ([]Mod, error) {
 		if !dentro {
 			m := inicioLista.FindStringSubmatch(linea)
 			if len(m) != 2 {
+				cargador = cargador || otroCargador.MatchString(linea)
 				continue
 			}
 			dentro = true
@@ -61,6 +78,9 @@ func LeerMods(ruta string) ([]Mod, error) {
 		if !strings.HasPrefix(linea, "\t") {
 			if invalida {
 				return mods, fmt.Errorf("lista de mods con entradas no reconocidas")
+			}
+			if len(mods) == 0 {
+				return nil, errSinEntradas
 			}
 			return mods, nil
 		}
@@ -80,14 +100,17 @@ func LeerMods(ruta string) ([]Mod, error) {
 	if err := sc.Err(); err != nil {
 		return mods, err
 	}
-	if dentro && leidas == maxLineas {
+	if tope.N == 0 || dentro && leidas == maxLineas {
 		return mods, fmt.Errorf("lista de mods truncada por el limite de lectura")
 	}
 	if dentro && invalida {
 		return mods, fmt.Errorf("lista de mods con entradas no reconocidas")
 	}
 	if dentro && len(mods) == 0 {
-		return nil, fmt.Errorf("lista de mods sin entradas reconocibles")
+		return nil, errSinEntradas
+	}
+	if !dentro && cargador {
+		return nil, ErrCargador
 	}
 	return mods, nil
 }

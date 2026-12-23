@@ -1,13 +1,10 @@
-// Minecraft SS: recolector.
-//
-// Compilar: go build -trimpath -ldflags "-s -w" -o ss-recolector.exe .
-// ss-recolector.exe -abrir SS-<fecha>.json.gz abre una SS guardada.
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,19 +13,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
-
-	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 
 	"mcss/recolector/informe"
 )
 
-const version = "0.7.1"
+const version = "0.9.0"
+
+type paso struct {
+	nombre, que string
+	f           func(*Seccion) error
+}
 
 const (
 	verde    = "\x1b[32m"
@@ -44,6 +42,7 @@ type Hallazgo struct {
 	Texto string    `json:"texto"`
 	Hora  time.Time `json:"hora,omitzero"`
 	Rutas []string  `json:"rutas,omitempty"`
+	SHA   string    `json:"sha256,omitempty"`
 }
 
 // Estado de una seccion: "ok", "parcial", "sin_permiso", "no_existe", "no_compatible" o "error".
@@ -51,6 +50,8 @@ type Seccion struct {
 	Nombre    string     `json:"nombre"`
 	Estado    string     `json:"estado"`
 	Version   string     `json:"version"`
+	Inicio    time.Time  `json:"inicio"`
+	Fin       time.Time  `json:"fin"`
 	Ms        int64      `json:"ms"`
 	Error     string     `json:"error,omitempty"`
 	Hallazgos []Hallazgo `json:"hallazgos"`
@@ -63,7 +64,7 @@ func (s *Seccion) add(nivel, formato string, a ...any) {
 
 // alerta: hallazgo con hora y rutas para el detalle.
 func (s *Seccion) alerta(nivel string, cuando time.Time, rutas []string, formato string, a ...any) {
-	s.Hallazgos = append(s.Hallazgos, Hallazgo{nivel, fmt.Sprintf(formato, a...), cuando, rutas})
+	s.Hallazgos = append(s.Hallazgos, Hallazgo{nivel, fmt.Sprintf(formato, a...), cuando, rutas, ""})
 }
 
 var (
@@ -74,13 +75,23 @@ var (
 
 func main() {
 	abrir := flag.String("abrir", "", "abre una SS guardada (SS-<fecha>.json.gz) sin recoger nada")
+	registro := flag.Bool("registro", false, "exporta también el registro técnico local de mods y JAR")
+	soloVersion := flag.Bool("version", false, "muestra la versión")
 	flag.Parse()
+	if *soloVersion {
+		fmt.Printf("Cophes SS %s · %s/%s\n", version, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
 	activarColor()
 	consola = informe.EsConsola()
 	if *abrir != "" {
 		b, err := informe.Abrir(*abrir)
 		if err == nil {
-			err = resultados(b, *abrir)
+			err = resultados(b, *abrir, *registro)
 		}
 		if err != nil {
 			fmt.Println(rojo + err.Error() + normal)
@@ -93,41 +104,32 @@ func main() {
 		intro()
 	}
 	fmt.Printf("Cophes SS %s · revisión local de Minecraft\n", version)
-	fmt.Println("Se revisarán la memoria del juego, mods, procesos, ventanas y canales abiertos,")
-	fmt.Println("caché DNS, registros de ejecución y borrado de archivos, tareas y comandos de limpieza.")
-	fmt.Println("Se guardará un informe local con rutas, horas y datos técnicos. No se enviará automáticamente.")
-	fmt.Println("Pulsa Enter para aceptar o escribe N y pulsa Enter para cancelar.")
+	avisar()
+	fmt.Println("El informe local contiene rutas, horas y datos técnicos. Nada se envía por red.")
+	fmt.Println("Registro opcional para revisar nuevas reglas: clientes y señales, IDs de mods, hashes y")
+	fmt.Println("rasgos de JAR y un número aleatorio de la SS, sin rutas ni nombre del equipo.")
+	if *registro {
+		fmt.Println("Enter acepta con registro local. N y Enter cancela.")
+	} else {
+		fmt.Println("Enter acepta. R y Enter acepta con registro local. N y Enter cancela.")
+	}
 	respuesta, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil || strings.TrimSpace(respuesta) != "" {
+	aceptar, extra := consentimiento(respuesta, err)
+	if !aceptar {
 		fmt.Println("Revisión cancelada.")
 		return
 	}
 	inicioSS = time.Now()
-	arranque = inicioSS.Add(-windows.DurationSinceBoot())
+	var ver string
+	arranque, ver = entorno()
 	equipo, _ := os.Hostname()
-	ver := versionWindows()
 	fmt.Printf("SS iniciada %s · %s · %s · arranque %s\n", hora(inicioSS), equipo, ver, hora(arranque))
 	fmt.Printf("Minecraft SS %s · solo lectura · el informe se guarda en este PC\n\n", version)
-	admin := windows.GetCurrentProcessToken().IsElevated()
-
-	pasos := []struct {
-		nombre, que string
-		f           func(*Seccion) error
-	}{
-		{"PROCESOS", "programas abiertos", procesos}, {"CANALES", "canales entre programas", canales},
-		{"JAVAW", "Minecraft y su memoria (tarda)", javaw},
-		{"DNS", "nombres en caché", dns}, {"VENTANAS", "ventanas ocultas a la captura", ventanas},
-		{"SERVICIOS", "servicios que guardan rastros", servicios}, {"RASTROS BORRADOS (USN)", "archivos borrados", usn},
-		{"PREFETCH", "programas ejecutados", prefetch}, {"BAM", "programas ejecutados (BAM)", bam},
-		{"JARS", "jars en el disco", jars}, {"UBICACIONES", "exe y jars sueltos, carpetas", ubicaciones},
-		{"JUEGO", "carpetas, mods y logs del juego", juego},
-		{"EVENTOS", "eventos de Windows", eventos}, {"OTROS RASTROS", "tareas, historial y drivers", rastros},
-	}
 	var secciones []*Seccion
-	for _, p := range pasos {
+	for _, p := range fuentes() {
 		s := &Seccion{Nombre: p.nombre, Version: version}
 		fin := progreso(p.nombre, p.que)
-		t := time.Now()
+		s.Inicio = time.Now()
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -140,50 +142,70 @@ func main() {
 				s.Estado = estadoDeError(err)
 			}
 		}()
-		if procesos, ok := s.Datos.([]*ProcesoJava); ok {
-			firmas := informe.FirmasIncluidas()
-			for _, j := range procesos {
-				j.Coincidencias = firmas.CompararMemoria(j.Textos)
-				j.Textos = nil
-				j.LineaComandos = ""
-			}
-		}
-		s.Ms = time.Since(t).Milliseconds()
+		finalizar(s)
+		s.Fin = time.Now()
+		s.Ms = s.Fin.Sub(s.Inicio).Milliseconds()
 		if s.Estado == "" {
 			s.Estado = "ok"
 		}
 		if s.Error != "" {
 			s.add("NC", "%s", s.Error)
 		}
-		if !admin && s.Estado != "ok" {
-			s.add("NC", "sin permisos de administrador")
-		}
 		fin(s)
 		secciones = append(secciones, s)
 	}
 
-	ruta, b := guardar(map[string]any{
-		"version": version, "ss_iniciada": inicioSS, "arranque": arranque, "equipo": equipo, "windows": ver, "secciones": secciones,
-	})
+	datos := map[string]any{
+		"version": version, "captura": nuevaCaptura(), "ss_iniciada": inicioSS, "arranque": arranque, "equipo": equipo, "sistema": ver, "plataforma": runtime.GOOS, "secciones": secciones,
+	}
+	if runtime.GOOS == "windows" {
+		datos["windows"] = ver
+	}
+	ruta, b := guardar(datos)
 	if b == nil {
 		os.Exit(1)
 	}
-	if err := resultados(b, ruta); err != nil {
-		fmt.Println(rojo + "no se pudo mostrar el resultado: " + err.Error() + normal)
+	if err := resultados(b, ruta, extra || *registro); err != nil {
+		fmt.Println(rojo + "no se pudo completar el informe: " + err.Error() + normal)
+		os.Exit(1)
 	}
 }
 
+// nuevaCaptura identifica una SS sin datos del equipo.
+func nuevaCaptura() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func consentimiento(respuesta string, err error) (bool, bool) {
+	if err != nil {
+		return false, false
+	}
+	opcion := strings.TrimSpace(respuesta)
+	extra := strings.EqualFold(opcion, "r")
+	return opcion == "" || extra, extra
+}
+
 // resultados analiza el JSON y abre la pantalla, o imprime el informe si la salida no es una consola.
-func resultados(b []byte, ruta string) error {
-	r, err := informe.Analizar(b, informe.FirmasIncluidas())
+func resultados(b []byte, ruta string, registro bool) error {
+	firmas := informe.FirmasIncluidas()
+	r, err := informe.Analizar(b, firmas)
 	if err != nil {
 		return err
 	}
+	var errRegistro error
+	if registro {
+		errRegistro = exportarRegistro(b, ruta, firmas)
+		if errRegistro != nil {
+			fmt.Fprintln(os.Stderr, "No se guardó el registro:", errRegistro)
+		}
+	}
 	if !consola {
 		fmt.Print("\n" + informe.Texto(r))
-		return nil
+		return errRegistro
 	}
-	return informe.Mostrar(r, ruta)
+	return errors.Join(errRegistro, informe.Mostrar(r, ruta))
 }
 
 // progreso escribe una linea por seccion; mientras trabaja, la linea gira y cuenta los segundos.
@@ -221,41 +243,46 @@ func progreso(nombre, que string) func(*Seccion) {
 	}
 }
 
-// estadoDeError distingue "no se pudo comprobar" (permiso, no existe, no compatible) de un fallo.
-func estadoDeError(err error) string {
-	switch {
-	case errors.Is(err, windows.ERROR_ACCESS_DENIED), errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD), errors.Is(err, os.ErrPermission):
-		return "sin_permiso"
-	case errors.Is(err, windows.ERROR_FILE_NOT_FOUND), errors.Is(err, windows.ERROR_PATH_NOT_FOUND), errors.Is(err, os.ErrNotExist):
-		return "no_existe"
-	case errors.Is(err, windows.ERROR_NOT_SUPPORTED), errors.Is(err, windows.ERROR_INVALID_FUNCTION), errors.Is(err, windows.ERROR_CALL_NOT_IMPLEMENTED):
-		return "no_compatible"
+func exportarRegistro(b []byte, ruta string, firmas *informe.Firmas) error {
+	datos, err := informe.Registro(b, firmas)
+	if err != nil {
+		return err
 	}
-	return "error"
+	nombre := strings.TrimSuffix(strings.TrimSuffix(ruta, ".gz"), ".json") + ".registro.json"
+	if err := escribirNuevo(nombre, datos); err != nil {
+		return err
+	}
+	fmt.Println("Registro local para revisión manual:", nombre)
+	return nil
+}
+
+func escribirNuevo(nombre string, datos []byte) error {
+	archivo, err := os.OpenFile(nombre, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = archivo.Write(datos)
+	err = errors.Join(err, archivo.Close())
+	if err != nil {
+		os.Remove(nombre)
+	}
+	return err
 }
 
 // guardar escribe SS-<fecha>.json.gz y devuelve su ruta y el JSON (nil si fallo).
 func guardar(datos map[string]any) (string, []byte) {
-	b, err := json.MarshalIndent(datos, "", " ")
+	b, err := json.Marshal(datos)
 	if err != nil {
 		fmt.Println(rojo + "no se pudo crear el JSON: " + err.Error() + normal)
 		return "", nil
 	}
 	var gz bytes.Buffer
-	w, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression)
+	w, _ := gzip.NewWriterLevel(&gz, gzip.BestSpeed)
 	w.Write(b)
 	w.Close()
 	nombre := "SS-" + inicioSS.Format("2006-01-02_150405") + ".json.gz"
-	if dir, err := os.Getwd(); err == nil && strings.HasPrefix(strings.ToLower(dir), strings.ToLower(os.Getenv("WINDIR"))) {
-		if exe, err := os.Executable(); err == nil {
-			nombre = filepath.Join(filepath.Dir(exe), nombre)
-		}
-	}
-	archivo, err := os.OpenFile(nombre, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		_, err = archivo.Write(gz.Bytes())
-		err = errors.Join(err, archivo.Close())
-	}
+	nombre = salida(nombre)
+	err = escribirNuevo(nombre, gz.Bytes())
 	if err != nil {
 		fmt.Println(rojo + "no se pudo guardar: " + err.Error() + normal)
 		return "", nil
@@ -267,51 +294,12 @@ func guardar(datos map[string]any) (string, []byte) {
 	return abs, b
 }
 
-func activarColor() {
-	windows.SetConsoleOutputCP(65001)
-	h := windows.Handle(os.Stdout.Fd())
-	var modo uint32
-	if windows.GetConsoleMode(h, &modo) == nil {
-		windows.SetConsoleMode(h, modo|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+func hora(t time.Time) string {
+	if t.IsZero() {
+		return "?"
 	}
+	return t.Local().Format("15:04:05")
 }
-
-func versionWindows() string {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, registry.QUERY_VALUE)
-	if err != nil {
-		return "Windows ?"
-	}
-	defer k.Close()
-	disp, _, _ := k.GetStringValue("DisplayVersion")
-	build, _, _ := k.GetStringValue("CurrentBuild")
-	ubr, _, _ := k.GetIntegerValue("UBR")
-	nombre := "Windows 10"
-	if n, _ := strconv.Atoi(build); n >= 22000 {
-		nombre = "Windows 11"
-	}
-	return fmt.Sprintf("%s %s (%s.%d)", nombre, disp, build, ubr)
-}
-
-// Utilidades compartidas por las secciones.
-
-// perfiles: carpetas de usuario en C:\Users (sin Public, Default ni enlaces).
-func perfiles() []string {
-	raiz := os.Getenv("SystemDrive") + `\Users`
-	entradas, _ := os.ReadDir(raiz)
-	var r []string
-	for _, e := range entradas {
-		switch strings.ToLower(e.Name()) {
-		case "public", "default", "default user", "all users":
-			continue
-		}
-		if e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-			r = append(r, filepath.Join(raiz, e.Name()))
-		}
-	}
-	return r
-}
-
-func hora(t time.Time) string { return t.Local().Format("15:04:05") }
 
 // antes describe t respecto al inicio de la SS: "12 min antes del inicio".
 func antes(t time.Time) string {
@@ -325,22 +313,4 @@ func antes(t time.Time) string {
 		return fmt.Sprintf("%d h antes del inicio", int(d.Hours()))
 	}
 	return fmt.Sprintf("%d dias antes del inicio", int(d.Hours()/24))
-}
-
-func filetime(ft uint64) time.Time {
-	f := windows.Filetime{LowDateTime: uint32(ft), HighDateTime: uint32(ft >> 32)}
-	return time.Unix(0, f.Nanoseconds())
-}
-
-// utf16z decodifica UTF-16LE hasta el primer cero.
-func utf16z(b []byte) string {
-	u := make([]uint16, 0, len(b)/2)
-	for i := 0; i+1 < len(b); i += 2 {
-		c := uint16(b[i]) | uint16(b[i+1])<<8
-		if c == 0 {
-			break
-		}
-		u = append(u, c)
-	}
-	return string(utf16.Decode(u))
 }

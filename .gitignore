@@ -18,3 +18,7 @@ Thumbs.db
 .vscode/
 
 *.esperado
+
+*.registro.json
+ss-linux-amd64
+ss-linux-arm64

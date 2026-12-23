@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -105,7 +107,11 @@ func prefetch(s *Seccion) error {
 		if i == 10 || inicioSS.Sub(ultima(p)) > time.Hour {
 			break
 		}
-		s.add("", "%s · %s · %d ejecuciones", p.Programa, antes(ultima(p)), p.Ejecuciones)
+		if p.Ejecuciones == 1 {
+			s.add("", "%s · %s · 1 ejecución", p.Programa, antes(ultima(p)))
+		} else {
+			s.add("", "%s · %s · %d ejecuciones", p.Programa, antes(ultima(p)), p.Ejecuciones)
+		}
 	}
 	vol := volumenes()
 	var borrados []string

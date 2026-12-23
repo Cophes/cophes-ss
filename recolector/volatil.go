@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -129,7 +131,7 @@ func dns(s *Seccion) error {
 		pDnsFree.Call(uintptr(unsafe.Pointer(e)), 0)
 		e = sig
 	}
-	s.add("ok", "%d nombres en la cache DNS (van al JSON; el servidor los compara)", len(lista))
+	s.add("ok", "%d nombres en la caché DNS, comparación local", len(lista))
 	s.Datos = lista
 	return nil
 }
@@ -152,12 +154,17 @@ const (
 func ventanas(s *Seccion) error {
 	nombres, _ := nombresProcesos()
 	var lista []VentanaOculta
+	fallidas := 0
 	cb := windows.NewCallback(func(hwnd windows.HWND, _ uintptr) uintptr {
 		var af uint32
 		if !windows.IsWindowVisible(hwnd) {
 			return 1
 		}
-		if r, _, _ := pGetWindowDispAffinity.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&af))); r == 0 || af == 0 {
+		if r, _, _ := pGetWindowDispAffinity.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&af))); r == 0 {
+			fallidas++
+			return 1
+		}
+		if af == 0 {
 			return 1
 		}
 		var pid uint32
@@ -171,7 +178,11 @@ func ventanas(s *Seccion) error {
 		return err
 	}
 	monitores, _, _ := pGetSystemMetrics.Call(smCMonitors)
-	s.add("", "%d monitores", monitores)
+	if monitores == 1 {
+		s.add("", "1 monitor")
+	} else {
+		s.add("", "%d monitores", monitores)
+	}
 	for _, v := range lista {
 		que := "excluida de la captura"
 		if v.Afinidad == wdaMonitor {
@@ -182,7 +193,10 @@ func ventanas(s *Seccion) error {
 			"ventana de %s (PID %d, clase %s) %s", v.Proceso, v.PID, v.Clase, que)
 
 	}
-	if len(lista) == 0 {
+	if fallidas > 0 {
+		s.Estado = "parcial"
+		s.add("NC", "%d ventanas visibles sin consultar", fallidas)
+	} else if len(lista) == 0 {
 		s.add("ok", "ninguna ventana visible esta oculta a la captura")
 	}
 	s.Datos = map[string]any{"monitores": monitores, "ocultas": lista}

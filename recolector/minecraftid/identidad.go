@@ -41,7 +41,15 @@ var mainMinecraft = map[string]bool{
 
 // Identificar: cliente por señales de lanzamiento y rutas.
 func Identificar(p Proceso) Resultado {
-	args := argumentosWindows(p.LineaComandos)
+	return identificar(p, argumentosWindows(p.LineaComandos))
+}
+
+// IdentificarArgv identifica un proceso a partir de sus argumentos separados.
+func IdentificarArgv(p Proceso, argv []string) Resultado {
+	return identificar(p, argv)
+}
+
+func identificar(p Proceso, args []string) Resultado {
 	if len(args) == 0 {
 		return Resultado{Ambiguo, "línea de comandos vacía"}
 	}
@@ -54,6 +62,10 @@ func Identificar(p Proceso) Resultado {
 	parentLauncher := lanzadores[parent]
 	main := mainClass(args)
 	mainLower := strings.ToLower(main)
+
+	if mainLower == "org.prismlauncher.entrypoint" && flags["--gamedir"] {
+		return Resultado{Confirmado, "entrada de Prism con directorio de juego"}
+	}
 
 	if mainMinecraft[mainLower] {
 		return Resultado{Confirmado, "clase principal del cliente"}
@@ -81,7 +93,8 @@ func Identificar(p Proceso) Resultado {
 
 	indicios := pathJuego || parentLauncher || flags["--gamedir"] || flags["--assetsdir"] || flags["--assetindex"] ||
 		flags["--launchtarget=forgeclient"] || mainLower == "net.minecraft.launchwrapper.launch" ||
-		mainLower == "cpw.mods.modlauncher.launcher" || strings.HasPrefix(mainLower, "net.minecraft.")
+		mainLower == "cpw.mods.modlauncher.launcher" || mainLower == "org.prismlauncher.entrypoint" ||
+		strings.HasPrefix(mainLower, "net.minecraft.")
 	if indicios {
 		return Resultado{Ambiguo, "hay indicios de juego, pero faltan argumentos de cliente suficientes"}
 	}
@@ -90,6 +103,11 @@ func Identificar(p Proceso) Resultado {
 		return Resultado{NoMinecraft, "la clase principal o el jar no identifica Minecraft"}
 	}
 	return Resultado{Ambiguo, "no se pudo identificar la aplicación Java"}
+}
+
+// DirJuego: carpeta de juego indicada en una línea de comandos de Windows.
+func DirJuego(linea string) string {
+	return valorFlag(argumentosWindows(linea), "--gamedir")
 }
 
 func mapaFlags(args []string) map[string]bool {

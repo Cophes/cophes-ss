@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -251,11 +253,24 @@ func renderizar(h uintptr, c consultaEv) (Evento, error) {
 			if ev.Datos == nil {
 				ev.Datos = map[string]string{}
 			}
-			ev.Datos[d.Name] = strings.TrimSpace(d.Value)
+			valor := strings.TrimSpace(d.Value)
+			if d.Name == "DeviceInstanceId" {
+				valor = tipoDispositivo(valor)
+			}
+			ev.Datos[d.Name] = valor
 		}
 	}
 	if m := reCanal.FindStringSubmatch(x.UserData.Inner); m != nil && guardar["Channel"] {
 		ev.Datos = map[string]string{"Channel": m[1]}
 	}
 	return ev, nil
+}
+
+// tipoDispositivo omite el identificador individual.
+func tipoDispositivo(id string) string {
+	partes := strings.SplitN(id, `\`, 3)
+	if len(partes) < 3 {
+		return partes[0]
+	}
+	return partes[0] + `\` + partes[1]
 }

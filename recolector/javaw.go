@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -40,12 +42,14 @@ type ProcesoJava struct {
 	Minecraft            bool                   `json:"minecraft"`
 	Ruta                 string                 `json:"ruta"`
 	Inicio               time.Time              `json:"inicio"`
+	Perfil               string                 `json:"perfil"`
 	LineaComandos        string                 `json:"-"`
 	Modulos              []Modulo               `json:"modulos"`
 	DLLPrefetchNoCargada []string               `json:"dll_prefetch_no_cargadas"`
 	ZonasEjecutables     int                    `json:"zonas_ejecutables_sin_archivo"`
 	BytesEjecutables     uint64                 `json:"bytes_zonas_ejecutables"`
 	BytesLeidos          uint64                 `json:"bytes_leidos"`
+	LecturaLimitada      bool                   `json:"lectura_limitada,omitempty"`
 	LecturaMs            int64                  `json:"lectura_ms"`
 	HilosTotal           int                    `json:"hilos_total"`
 	HilosRaros           []HiloRaro             `json:"hilos_fuera_de_modulos"`
@@ -128,6 +132,9 @@ func javaw(s *Seccion) error {
 		pid := detectado.PID
 		p := &ProcesoJava{PID: pid, Minecraft: true, Ruta: detectado.Ruta, Inicio: detectado.Inicio,
 			LineaComandos: detectado.LineaComandos}
+		if dir := minecraftid.DirJuego(p.LineaComandos); filepath.IsAbs(dir) {
+			p.Perfil = filepath.Clean(dir)
+		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, pid)
 		if err != nil {
 			s.add("NC", "Minecraft PID %d no se puede abrir para analizar su memoria: %v", pid, err)
@@ -165,6 +172,10 @@ func javaw(s *Seccion) error {
 			}
 		}
 		leerMemoria(h, p, secretos)
+		if p.LecturaLimitada {
+			s.Estado = "parcial"
+			s.add("NC", "Minecraft PID %d · límite de lectura de memoria alcanzado", pid)
+		}
 		if p.BytesLeidos == 0 {
 			s.Estado = "parcial"
 			s.add("NC", "Minecraft PID %d · no se pudo leer la memoria", pid)
@@ -274,11 +285,11 @@ func javaw(s *Seccion) error {
 			if x.Ruta != "" {
 				rutas = []string{x.Ruta}
 			}
-			s.alerta(nivel, time.Time{}, rutas, "%s puede escribir en la memoria de Minecraft (acceso %s)%s",
-				quien, x.Acceso, map[bool]string{true: " · es su proceso padre"}[x.Padre])
+			s.alerta(nivel, time.Time{}, rutas, "%s %s (acceso %s)%s",
+				quien, informe.PermisoJava(x.Acceso), x.Acceso, map[bool]string{true: " · es su proceso padre"}[x.Padre])
 		}
 		if p.ErrorHandles != "" {
-			s.add("NC", "quien puede escribir en Minecraft PID %d: %s", pid, p.ErrorHandles)
+			s.add("NC", "permisos de acceso a Minecraft PID %d: %s", pid, p.ErrorHandles)
 		}
 	}
 	s.Datos = lista
@@ -480,6 +491,7 @@ func leerMemoria(h windows.Handle, p *ProcesoJava, secretos []string) {
 	unicos := map[string]struct{}{}
 	buf := make([]byte, bloque)
 	var mbi windows.MemoryBasicInformation
+recorrido:
 	for dir := uintptr(0); windows.VirtualQueryEx(h, dir, &mbi, unsafe.Sizeof(mbi)) == nil; {
 		if mbi.State == windows.MEM_COMMIT && (mbi.Type == memPrivada || mbi.Type == memMapeada) && mbi.Protect&(windows.PAGE_NOACCESS|windows.PAGE_GUARD) == 0 {
 			if mbi.Type == memPrivada && mbi.Protect&paginasEjecutables != 0 {
@@ -488,6 +500,10 @@ func leerMemoria(h windows.Handle, p *ProcesoJava, secretos []string) {
 			}
 			pe := mbi.Type == memPrivada && mbi.BaseAddress == mbi.AllocationBase
 			for o := uintptr(0); o < mbi.RegionSize; o += bloque {
+				if p.BytesLeidos >= 8<<30 || len(unicos) >= 3_000_000 || time.Since(t) > 45*time.Second {
+					p.LecturaLimitada = true
+					break recorrido
+				}
 				tam := min(bloque, mbi.RegionSize-o)
 				var leidos uintptr
 				if windows.ReadProcessMemory(h, mbi.BaseAddress+o, &buf[0], tam, &leidos) != nil && leidos == 0 {

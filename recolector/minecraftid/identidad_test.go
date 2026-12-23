@@ -40,3 +40,24 @@ func TestArgumentosWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentificarArgv(t *testing.T) {
+	args := []string{
+		"/usr/lib/jvm/java-21/bin/java", "-cp", "/home/fake/Prism Instances/one/libraries/*",
+		"net.minecraft.client.main.Main", "--version", "1.21", "--gameDir", "/home/fake/Prism Instances/one/.minecraft",
+		"--assetsDir", "/home/fake/.local/share/PrismLauncher/assets", "--assetIndex", "17",
+	}
+	if got := IdentificarArgv(Proceso{Ruta: args[0]}, args).Estado; got != Confirmado {
+		t.Fatalf("IdentificarArgv(Prism) = %v, quiero %v", got, Confirmado)
+	}
+
+	args = []string{"/usr/lib/jvm/java-21/bin/java", "org.prismlauncher.EntryPoint", "--gameDir", "/home/fake/Prism Instances/one"}
+	if got := IdentificarArgv(Proceso{Ruta: args[0]}, args).Estado; got != Confirmado {
+		t.Fatalf("IdentificarArgv(Prism EntryPoint) = %v, quiero %v", got, Confirmado)
+	}
+
+	args = []string{"/usr/lib/jvm/java-21/bin/java", "org.prismlauncher.EntryPoint"}
+	if got := IdentificarArgv(Proceso{Ruta: args[0]}, args).Estado; got != Ambiguo {
+		t.Fatalf("IdentificarArgv(Prism sin contexto) = %v, quiero %v", got, Ambiguo)
+	}
+}

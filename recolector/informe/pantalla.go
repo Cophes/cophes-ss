@@ -100,7 +100,17 @@ func (p *pantalla) mover(n int) {
 
 func (p *pantalla) exportar() {
 	ruta := strings.TrimSuffix(strings.TrimSuffix(p.rutaJSON, ".gz"), ".json") + ".txt"
-	if err := os.WriteFile(ruta, []byte(Texto(p.r)), 0o600); err != nil {
+	f, err := os.OpenFile(ruta, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		_, err = f.WriteString(Texto(p.r))
+		if e := f.Close(); err == nil {
+			err = e
+		}
+		if err != nil {
+			os.Remove(ruta)
+		}
+	}
+	if err != nil {
 		p.aviso = estRojo.Render("no se pudo guardar el informe: " + err.Error())
 		return
 	}
