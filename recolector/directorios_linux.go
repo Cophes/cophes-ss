@@ -204,10 +204,10 @@ func descubrirPerfiles(s *Seccion, home, xdg string, activos []string) []perfilJ
 	return lista
 }
 
-func carpetasParaRevisar(s *Seccion) []string {
-	dirs := make([]string, 0, len(perfilesLinux))
+func carpetasParaRevisar(s *Seccion) []directorioJuego {
+	dirs := make([]directorioJuego, 0, len(perfilesLinux))
 	for _, p := range perfilesLinux {
-		dirs = append(dirs, p.dir)
+		dirs = append(dirs, directorioJuego{ruta: p.dir})
 	}
 	if len(dirs) == 0 {
 		s.Estado = "no_existe"

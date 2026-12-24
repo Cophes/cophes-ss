@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -27,10 +28,10 @@ type Mod struct {
 	Version string `json:"version"`
 }
 
-var inicioLista = regexp.MustCompile(`^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] \[[^]\r\n]+/INFO\]: Loading ([0-9]+) mods:$`)
+var inicioLista = regexp.MustCompile(`^\[([0-9]{2}:[0-9]{2}:[0-9]{2})\] \[([^]\r\n]+)/INFO\]: Loading ([0-9]+) mods:$`)
 
 // Cargadores cuya lista usa otro formato.
-var otroCargador = regexp.MustCompile(`(?i)(with (Quilt) Loader|\b(NeoForge|Forge) mod loading, version|ModLauncher running: args .*--launchTarget,? (neoforge|forge)client)`)
+var otroCargador = regexp.MustCompile(`(?i)(with (Quilt) Loader|\b(NeoForge|Forge) mod loading, version|ModLauncher running: args .*--launchTarget,? (neoforge|forge)client|^\[[0-9:]+\] \[[^]]+/INFO\] \[FML\]: Forge Mod Loader version [0-9.]+ for Minecraft [0-9.]+ loading\s*$)`)
 
 // LeerMods: identificadores y versiones de la lista de mods de Fabric.
 func LeerMods(ruta string) ([]Mod, error) {
@@ -44,11 +45,18 @@ func LeerMods(ruta string) ([]Mod, error) {
 
 // Leer interpreta la lista de mods de un registro ya abierto.
 func Leer(f io.Reader, comprimido bool) ([]Mod, error) {
+	mods, _, err := LeerLista(f, comprimido)
+	return mods, err
+}
+
+// LeerLista extrae los mods y la hora de la lista del hilo principal.
+func LeerLista(f io.Reader, comprimido bool) ([]Mod, string, error) {
+	var hora string
 	r := f
 	if comprimido {
 		g, err := gzip.NewReader(f)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		defer g.Close()
 		r = g
@@ -59,31 +67,34 @@ func Leer(f io.Reader, comprimido bool) ([]Mod, error) {
 	var mods []Mod
 	dentro, invalida := false, false
 	cargador := false
-	leidas := 0
+	leidas, declarados, entradas := 0, 0, 0
 	for leidas < maxLineas && sc.Scan() {
 		leidas++
 		linea := sc.Text()
 		if !dentro {
 			m := inicioLista.FindStringSubmatch(linea)
-			if len(m) != 2 {
+			if m == nil {
 				cargador = cargador || otroCargador.MatchString(linea)
 				continue
 			}
 			dentro = true
-			if m[1] == "0" {
-				return nil, nil
+			if m[2] == "main" {
+				hora = m[1]
+			}
+			var err error
+			declarados, err = strconv.Atoi(m[3])
+			if err != nil {
+				return nil, "", errors.New("cantidad de mods no válida")
+			}
+			if declarados == 0 {
+				return nil, "", nil
 			}
 			continue
 		}
 		if !strings.HasPrefix(linea, "\t") {
-			if invalida {
-				return mods, fmt.Errorf("lista de mods con entradas no reconocidas")
-			}
-			if len(mods) == 0 {
-				return nil, errSinEntradas
-			}
-			return mods, nil
+			break
 		}
+		entradas++
 		if !strings.HasPrefix(linea, "\t- ") {
 			continue
 		}
@@ -93,26 +104,29 @@ func Leer(f io.Reader, comprimido bool) ([]Mod, error) {
 			continue
 		}
 		if len(mods) == maxMods {
-			return mods, fmt.Errorf("lista de mods excede el limite de %d", maxMods)
+			return mods, hora, fmt.Errorf("lista de mods excede el limite de %d", maxMods)
 		}
 		mods = append(mods, Mod{ID: campos[0], Version: campos[1]})
 	}
 	if err := sc.Err(); err != nil {
-		return mods, err
+		return mods, hora, err
 	}
 	if tope.N == 0 || dentro && leidas == maxLineas {
-		return mods, fmt.Errorf("lista de mods truncada por el limite de lectura")
+		return mods, hora, fmt.Errorf("lista de mods truncada por el limite de lectura")
+	}
+	if dentro && (entradas < declarados || len(mods) > declarados) {
+		return mods, hora, errors.New("la cantidad de mods no coincide con la lista")
 	}
 	if dentro && invalida {
-		return mods, fmt.Errorf("lista de mods con entradas no reconocidas")
+		return mods, hora, fmt.Errorf("lista de mods con entradas no reconocidas")
 	}
 	if dentro && len(mods) == 0 {
-		return nil, errSinEntradas
+		return nil, "", errSinEntradas
 	}
 	if !dentro && cargador {
-		return nil, ErrCargador
+		return nil, "", ErrCargador
 	}
-	return mods, nil
+	return mods, hora, nil
 }
 
 func tokenSeguro(s string, max int) bool {

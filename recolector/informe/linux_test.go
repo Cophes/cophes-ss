@@ -32,6 +32,7 @@ func TestMemoriaInformeLinux(t *testing.T) {
 	} {
 		t.Run(c.nombre, func(t *testing.T) {
 			sss := []map[string]any{
+				{"nombre": "ENTORNO", "estado": "ok"}, {"nombre": "HISTORIAL", "estado": "ok"},
 				{"nombre": "JAVAW", "estado": "ok", "datos": []any{map[string]any{"pid": 42, "minecraft": true, "inicio": hace(10), "ruta": "/demo/java"}}},
 				{"nombre": "JARS", "estado": "ok", "datos": []any{}},
 				{"nombre": "JUEGO", "estado": "ok", "datos": []any{}},
@@ -39,7 +40,7 @@ func TestMemoriaInformeLinux(t *testing.T) {
 			if c.estado != "" {
 				d := map[string]any{"pid": c.pid, "estado": c.lectura, "leidos": c.leidos, "textos": []string{"regla-demo-uno", "privado-ficticio"}}
 				if c.cantidad > 0 {
-					d["coincidencias_memoria"] = []Coincidencia{{"Demo", c.cantidad, 2}}
+					d["coincidencias_memoria"] = []Coincidencia{{Cliente: "Demo", Cantidad: c.cantidad, Total: 2}}
 				}
 				sss = append(sss, map[string]any{"nombre": "MEMORIA", "estado": c.estado, "datos": []any{d}})
 			}

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"mcss/recolector/minecraftlogs"
 )
 
 const (
@@ -52,13 +54,13 @@ type registroMod struct {
 }
 
 type registroJuegoCrudo struct {
+	Ruta string             `json:"ruta"`
 	Logs []registroLogCrudo `json:"logs"`
 }
 
 type registroLogCrudo struct {
-	Mods []struct {
-		ID string `json:"id"`
-	} `json:"mods"`
+	Archivo string              `json:"archivo"`
+	Mods    []minecraftlogs.Mod `json:"mods"`
 }
 
 type registroSalida struct {
@@ -182,33 +184,12 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 	}
 
 	parcial := map[string]bool{}
-	vieronJars, vieronJuego := false, false
-	for _, s := range entrada.Secciones {
-		switch s.Nombre {
-		case "JARS":
-			vieronJars = true
-			if s.Estado != "ok" || len(s.Datos) == 0 || bytes.Equal(bytes.TrimSpace(s.Datos), []byte("null")) {
-				parcial["JARS"] = true
-			}
-		case "JUEGO":
-			vieronJuego = true
-			if s.Estado != "ok" || len(s.Datos) == 0 || bytes.Equal(bytes.TrimSpace(s.Datos), []byte("null")) {
-				parcial["JUEGO"] = true
-			}
-		}
-	}
-	if !vieronJars {
-		parcial["JARS"] = true
-	}
-	if !vieronJuego {
-		parcial["JUEGO"] = true
-	}
-	if !vieronJars && !vieronJuego {
+	if !slices.ContainsFunc(entrada.Secciones, func(s registroSeccion) bool { return s.Nombre == "JARS" || s.Nombre == "JUEGO" }) {
 		return nil, errors.New("faltan las fuentes JARS y JUEGO")
 	}
 
 	jars := map[string]*jarRegistroAcumulado{}
-	idsEnJars := map[string]bool{}
+	modsEnJars := make(minecraftlogs.Indice)
 	vistos := map[registroConocido]bool{}
 
 	analizado, err := Analizar(datos, f)
@@ -261,6 +242,13 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 				parcial["JARS"] = true
 			}
 
+			perfil := minecraftlogs.PerfilJar(disco[n].Ruta, plataforma)
+			if disco[n].Borrado {
+				perfil = ""
+			}
+			for _, m := range disco[n].Mods {
+				modsEnJars.Anotar(perfil, m.ID, m.Version)
+			}
 			conocidos := false
 			mods := make([]registroMod, 0, len(j.Mods))
 			for _, m := range j.Mods {
@@ -269,7 +257,6 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 				if !okID || !okLoader {
 					continue
 				}
-				idsEnJars[id] = true
 				if modReconocidoPorFirmas(f, id) {
 					conocidos = true
 					continue
@@ -297,9 +284,7 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 				for _, m := range i.Mods {
 					id, okID := normalizarIDRegistro(m.ID)
 					loader, okLoader := normalizarCargadorRegistro(m.Cargador)
-					if okID {
-						idsEnJars[id] = true
-					}
+					modsEnJars.Anotar(perfil, m.ID, m.Version)
 					if okID && okLoader && !modReconocidoPorFirmas(f, id) {
 						a.Mods[id+"\x00"+loader] = registroMod{ID: id, Cargador: loader}
 					}
@@ -406,9 +391,10 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 		}
 		for _, juego := range juegos {
 			for _, log := range juego.Logs {
+				perfil := minecraftlogs.PerfilLog(juego.Ruta, log.Archivo, plataforma)
 				for _, m := range log.Mods {
 					id, ok := normalizarIDRegistro(m.ID)
-					if !ok || idsEntornoRegistro[id] || idsEnJars[id] || modReconocidoPorFirmas(f, id) {
+					if !ok || idsEntornoRegistro[id] || modsEnJars.Contiene(perfil, id, m.Version) || modReconocidoPorFirmas(f, id) {
 						continue
 					}
 					modsLog[id]++
@@ -448,13 +434,10 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 		resultado.Cobertura.Omitidos.Sospechas = len(resultado.Sospechas) - maxRegistroSospechas
 		resultado.Sospechas = resultado.Sospechas[:maxRegistroSospechas]
 	}
-	for _, s := range entrada.Secciones {
-		if nombre := seccionConocida(s.Nombre); s.Estado != "ok" && nombre != "" {
+	for _, s := range analizado.Datos {
+		if nombre := seccionConocida(s.Seccion); s.Estado != "ok" && nombre != "" {
 			parcial[nombre] = true
 		}
-	}
-	if plataforma == "linux" && slices.ContainsFunc(analizado.NoComprobado, func(n string) bool { return strings.HasPrefix(n, "MEMORIA:") }) {
-		parcial["MEMORIA"] = true
 	}
 	for nombre := range parcial {
 		resultado.Cobertura.FuentesParciales = append(resultado.Cobertura.FuentesParciales, nombre)
@@ -515,7 +498,7 @@ func (r *registroSalida) resumir(a *Resultado, f *Firmas) {
 
 // seccionConocida devuelve el nombre propio de una sección o "" si no existe.
 func seccionConocida(nombre string) string {
-	for _, s := range append([]string{"HISTORIAL", "ENTORNO", "MEMORIA"}, seccionesEsperadas...) {
+	for _, s := range append([]string{"HISTORIAL", "MEMORIA"}, seccionesEsperadas...) {
 		if strings.HasPrefix(nombre, s) {
 			return s
 		}

@@ -82,7 +82,7 @@ func Mostrar(r *Resultado, datos []byte, firmas *Firmas, rutaJSON string) error 
 
 // textoParaPegar: el informe con los datos resumidos, los ID de mods y el registro técnico sin la lista de JAR.
 func textoParaPegar(r *Resultado, datos []byte, firmas *Firmas) string {
-	t := texto(r, 30) + "\nREGISTRO TÉCNICO\n"
+	t := texto(r, 30) + "\nREGISTRO TÉCNICO · resumen sin inventario de JAR\n"
 	var s registroSalida
 	b, err := Registro(datos, firmas)
 	if err == nil {
@@ -100,9 +100,13 @@ func textoParaPegar(r *Resultado, datos []byte, firmas *Firmas) string {
 		}
 	}
 	slices.Sort(ids)
+	if n := len(s.Observaciones.Jars); n > 0 {
+		s.Cobertura.Truncado = true
+		s.Cobertura.Omitidos.Jars += n
+	}
 	s.Observaciones.Jars = nil
 	b, _ = json.Marshal(s)
-	return t + "mods: " + strings.Join(slices.Compact(ids), ", ") + "\n" + string(b) + "\n"
+	return t + "Otros mods de JAR principales (sin los identificados por firmas): " + strings.Join(slices.Compact(ids), ", ") + "\n" + string(b) + "\n"
 }
 
 // EsConsola: la salida es una consola interactiva (no un archivo ni una tuberia).
@@ -379,7 +383,13 @@ func (p *pantalla) cuerpo() []fila {
 			if i == p.sel {
 				t = estNegrita.Render(t)
 			}
-			l = append(l, fila{texto: t, hallazgo: i + 1})
+			if h.Cliente != "" && (h.Seccion == "JAVAW" || h.Seccion == "MEMORIA") && lipgloss.Width(t) > p.ancho {
+				for _, linea := range partir(t, max(20, p.ancho)) {
+					l = append(l, fila{texto: linea, hallazgo: i + 1})
+				}
+			} else {
+				l = append(l, fila{texto: t, hallazgo: i + 1})
+			}
 		}
 	case p.vista == 1:
 		l = append(l, bloqueArchivos(r, p.ancho)...)

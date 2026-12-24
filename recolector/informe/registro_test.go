@@ -112,7 +112,7 @@ func TestRegistroMinimizaYSeparaObservacionDeSospecha(t *testing.T) {
 			t.Errorf("se filtró %q en %s", prohibido, registro)
 		}
 	}
-	if len(got.Clientes) != 1 || got.Clientes[0].Nombre != "firma-ficticia-privada" || got.Clientes[0].Nivel != "ALTA" || got.Captura != strings.Repeat("0f", 16) {
+	if len(got.Clientes) != 1 || got.Clientes[0].Nombre != "firma-ficticia-privada" || got.Clientes[0].Nivel != "MEDIA" || got.Captura != strings.Repeat("0f", 16) {
 		t.Fatalf("clientes o captura: %+v", got)
 	}
 	if c := got.Observaciones.JarsConocidos; len(c) != 1 || c[0] != (registroConocido{SHA256: strings.Repeat("b", 64), Cliente: "firma-ficticia-privada", Nuevo: true}) {
@@ -163,7 +163,11 @@ func TestRegistroValidaInformeYLegadoWindows(t *testing.T) {
 	if err := json.Unmarshal(registro, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Plataforma != "windows" || len(got.Cobertura.FuentesParciales) != 0 {
+	r, err := Analizar([]byte(entrada), nil)
+	if err != nil || !strings.Contains(resumenCobertura(r), "2/15 secciones completas") {
+		t.Fatal("cobertura del informe", err)
+	}
+	if got.Plataforma != "windows" || len(got.Cobertura.FuentesParciales) != 13 {
 		t.Fatalf("legacy o cobertura incorrectos: %+v", got)
 	}
 
@@ -190,7 +194,7 @@ func TestRegistroMarcaFuentesParciales(t *testing.T) {
 	if err := json.Unmarshal(registro, &got); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(got.Cobertura.FuentesParciales, ",") != "JARS,JUEGO" {
+	if len(got.Cobertura.FuentesParciales) != len(seccionesEsperadas) {
 		t.Fatalf("fuentes parciales: %+v", got.Cobertura)
 	}
 }
@@ -327,7 +331,7 @@ func verificaClavesRegistro(t *testing.T, datos []byte) {
 	}
 	if fuentes, ok := cobertura["fuentes_parciales"].([]any); ok {
 		for _, valor := range fuentes {
-			if valor != "JARS" && valor != "JUEGO" {
+			if nombre, ok := valor.(string); !ok || nombre == "" || seccionConocida(nombre) != nombre {
 				t.Errorf("fuente parcial fuera de lista: %v", valor)
 			}
 		}

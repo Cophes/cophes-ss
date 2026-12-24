@@ -20,7 +20,7 @@ import (
 	"mcss/recolector/informe"
 )
 
-const version = "0.9.4"
+const version = "0.9.7"
 
 type paso struct {
 	nombre, que string
@@ -312,16 +312,6 @@ func hora(t time.Time) string {
 	return t.Local().Format("15:04:05")
 }
 
-// antes describe t respecto al inicio de la SS: "12 min antes del inicio".
 func antes(t time.Time) string {
-	d := inicioSS.Sub(t)
-	switch {
-	case d < 0:
-		return "despues del inicio"
-	case d < time.Hour:
-		return fmt.Sprintf("%d min antes del inicio", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%d h antes del inicio", int(d.Hours()))
-	}
-	return fmt.Sprintf("%d dias antes del inicio", int(d.Hours()/24))
+	return informe.AntesDe(t, inicioSS)
 }

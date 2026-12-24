@@ -258,13 +258,13 @@ func TestModsDeLog(t *testing.T) {
 	if err := os.WriteFile(f, []byte(txt), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mods, err := modsDeLog(f)
+	mods, horaLista, err := modsDeLog(f)
 	var leidos []string
 	for _, m := range mods {
 		leidos = append(leidos, "{"+m.ID+" "+m.Version+"}")
 	}
 	got := fmt.Sprint(leidos)
-	if err != nil || got != "[{fabricloader 0.20.1} {java 21} {clientec 7.47.2-MC1.21.5}]" {
+	if err != nil || horaLista != "02:14:16" || got != "[{fabricloader 0.20.1} {java 21} {clientec 7.47.2-MC1.21.5}]" {
 		t.Fatalf("modsDeLog = %s, %v", got, err)
 	}
 }

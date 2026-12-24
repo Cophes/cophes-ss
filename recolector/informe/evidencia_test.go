@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func clientesDetectados(r *Resultado) []string {
@@ -79,13 +80,13 @@ func TestInstancias(t *testing.T) {
 	for _, n := range []int{0, 1, 2} {
 		procs := []map[string]any{{"pid": 1, "ruta": `C:\Java\java.exe`, "textos": []string{"prueba"}}}
 		for i := 0; i < n; i++ {
-			procs = append(procs, map[string]any{"pid": 2 + i, "minecraft": true, "inicio": hace(5), "textos": []string{"prueba"}})
+			procs = append(procs, map[string]any{"pid": 2 + i, "minecraft": true, "inicio": hace(5), "textos": []string{"prueba", "ejemplo"}})
 		}
 		b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "secciones": []map[string]any{
 			{"nombre": "JAVAW", "estado": "ok", "datos": procs},
 			{"nombre": "PREFETCH", "estado": "ok", "datos": map[string]any{"archivos": []map[string]any{pf("X.pf", "X.EXE", hace(3), `D:\X.EXE`)}}},
 		}})
-		r, _ := Analizar(b, &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Memoria: []string{"prueba"}}}})
+		r, _ := Analizar(b, &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Memoria: []string{"prueba", "ejemplo"}}}})
 		if len(niveles(r, "ALTA")) != n || (len(niveles(r, "MEDIA")) > 0) != (n == 1) {
 			t.Errorf("%d instancias: %v", n, r.Hallazgos)
 		}
@@ -141,12 +142,22 @@ func TestCrucePorRuta(t *testing.T) {
 
 func TestMemoriaLocal(t *testing.T) {
 	f := &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Memoria: []string{"cadena de ejemplo", "CADENA DE EJEMPLO", "otra cadena"}}}}
-	coincidencias := f.CompararMemoria([]string{"CADENA DE EJEMPLO", "mensaje privado"})
+	f.Clientes = append(f.Clientes, Cliente{Nombre: "ClienteB", Memoria: []string{" "}}, Cliente{Nombre: "ClienteC"})
+	coincidencias, comparados := f.CompararMemoria([]string{"CADENA DE EJEMPLO", "mensaje privado"})
+	if comparados != 1 {
+		t.Fatal("se contaron clientes sin indicadores de memoria")
+	}
+	if sinCoincidencias, n := f.CompararMemoria([]string{"sin coincidencias"}); n != 1 || len(sinCoincidencias) != 0 {
+		t.Fatal("se confundió una comparación sin resultados con una omitida")
+	}
+	if _, n := f.CompararMemoria(nil); n != 0 {
+		t.Fatal("se contaron comparaciones sin textos")
+	}
 	b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "secciones": []map[string]any{
 		{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{{"pid": 7, "inicio": hace(15), "minecraft": true, "coincidencias_memoria": coincidencias}}},
 	}})
 	r, err := Analizar(b, nil)
-	if err != nil || len(r.Hallazgos) != 1 || !strings.Contains(Texto(r), "1 de 2 indicadores") || strings.Contains(string(b), "EJEMPLO") || strings.Contains(string(b), "privado") {
+	if err != nil || len(r.Hallazgos) != 1 || r.Hallazgos[0].Nivel != "MEDIA" || !strings.Contains(Texto(r), "1 de 2 indicadores") || strings.Contains(string(b), "EJEMPLO") || strings.Contains(string(b), "privado") {
 		t.Fatal("resumen de memoria inválido")
 	}
 }
@@ -155,6 +166,9 @@ func TestCobertura(t *testing.T) {
 	var secs []map[string]any
 	for _, nombre := range seccionesEsperadas {
 		s := map[string]any{"nombre": nombre, "estado": "ok"}
+		if nombre == "JARS" || nombre == "JUEGO" {
+			s["datos"] = []any{}
+		}
 		if nombre == "JAVAW" {
 			s["datos"] = []map[string]any{{"pid": 5, "inicio": hace(4), "minecraft": true}}
 		}
@@ -223,10 +237,10 @@ func TestRegistrosDeSesionesDistintas(t *testing.T) {
 		t.Run(tc.nombre, func(t *testing.T) {
 			var java, logs []map[string]any
 			for i := 0; i < tc.procesos; i++ {
-				java = append(java, map[string]any{"pid": i + 7, "inicio": hace(15), "minecraft": true})
+				java = append(java, map[string]any{"pid": i + 7, "inicio": hace(15), "minecraft": true, "perfil": "/juego"})
 			}
 			for i, n := range tc.archivos {
-				logs = append(logs, map[string]any{"archivo": "/juego/logs/" + n, "modificado": hace(3 - float64(i)), "mods": []mod{{ID: "ejemplo", Version: "1.2"}}})
+				logs = append(logs, map[string]any{"archivo": "/juego/logs/" + n, "hora_lista": hora(hace(14)), "modificado": hace(3 - float64(i)), "mods": []mod{{ID: "ejemplo", Version: "1.2"}}})
 			}
 			b, err := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
 				{"nombre": "JAVAW", "estado": "ok", "datos": java},
@@ -243,10 +257,62 @@ func TestRegistrosDeSesionesDistintas(t *testing.T) {
 			if len(niveles(r, "ALTA")) != tc.altas || len(niveles(r, "MEDIA")) != tc.medias || len(r.Archivos) != 1 || !strings.Contains(r.Cliente, tc.resumen) {
 				t.Fatalf("clasificación errónea: %s, altas %v, medias %v, archivos %d", r.Cliente, niveles(r, "ALTA"), niveles(r, "MEDIA"), len(r.Archivos))
 			}
-			if tc.altas > 0 && (r.Cliente != "ClienteA" || !r.Hallazgos[0].Hora.Equal(hace(3)) || len(r.Hallazgos[0].Rutas) != 1 || base(r.Hallazgos[0].Rutas[0]) != "latest.log") {
+			if tc.altas > 0 && (r.Cliente != "ClienteA" || !r.Hallazgos[0].Hora.Equal(hace(14)) || len(r.Hallazgos[0].Rutas) != 1 || base(r.Hallazgos[0].Rutas[0]) != "latest.log") {
 				t.Fatalf("la rotación alteró la evidencia reciente: %+v", r.Hallazgos[0])
 			}
 		})
+	}
+}
+
+func TestRegistroYDescarga(t *testing.T) {
+	f := &Firmas{Clientes: []Cliente{{Nombre: "Demo", Mods: []string{"demo"}, DNS: []string{"demo.example"}}}}
+	instalado := []mod{{ID: "demo", Version: "1.0", Cargador: "fabric"}}
+	archivado := map[string]any{"archivo": "anterior.log.gz", "modificado": hace(95), "mods": instalado}
+	actual := map[string]any{"archivo": "latest.log", "hora_lista": hora(hace(95.9)), "modificado": hace(1.65), "mods": instalado}
+	for _, reciente := range []bool{false, true} {
+		logs := []map[string]any{archivado}
+		if reciente {
+			logs = append([]map[string]any{actual}, logs...)
+		}
+		b, err := json.Marshal(map[string]any{"version": "0.9.4", "ss_iniciada": ss, "secciones": []map[string]any{
+			{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{{"pid": 7, "inicio": hace(96), "minecraft": true, "perfil": `C:\juego`}}},
+			{"nombre": "DNS", "estado": "ok", "datos": []map[string]any{{"nombre": "demo.example"}}},
+			{"nombre": "JUEGO", "estado": "ok", "datos": []map[string]any{{"ruta": `C:\juego`, "logs": logs}}},
+			{"nombre": "JARS", "estado": "ok", "datos": []jarDisco{
+				{Ruta: `C:\juego\mods\uno.jar`, Origen: "minecraft", Mods: instalado},
+				{Ruta: `C:\Downloads\dos.jar`, Origen: "perfil", Mods: []mod{{ID: "demo", Version: "2.0", Cargador: "fabric"}}},
+			}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := Analizar(b, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(r.Cliente, "sin evidencia de uso actual") == reciente {
+			t.Fatalf("resumen con registro reciente %t: %s", reciente, r.Cliente)
+		}
+		if reciente {
+			h := r.Hallazgos[0]
+			if h.Tipo != "Registro del juego" || !strings.Contains(h.Que, "latest.log") || !h.Hora.Equal(hace(95.9)) || !strings.Contains(h.Titulo, "PID 7") || !strings.Contains(h.Prueba[0], hora(hace(1.65))) {
+				t.Fatal(h.Titulo)
+			}
+		}
+		archivos := 0
+		for _, h := range r.Hallazgos {
+			if h.Seccion != "JARS" {
+				continue
+			}
+			archivos++
+			descarga := base(h.Rutas[0]) == "dos.jar"
+			if strings.Contains(h.Titulo, "solo en disco") != descarga || strings.Contains(strings.Join(h.Prueba, " "), "mismo ID y versión") == descarga {
+				t.Fatal(h.Titulo, h.Prueba)
+			}
+		}
+		if archivos != 2 || !strings.Contains(Texto(r), "1 h 35 min antes de la SS") {
+			t.Fatal("faltan archivos o la hora del registro archivado")
+		}
 	}
 }
 
@@ -257,7 +323,7 @@ func TestRegistroDeOtraInstancia(t *testing.T) {
 			{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{
 				{"pid": 7, "inicio": hace(15), "minecraft": true, "perfil": perfil}, {"pid": 8, "inicio": hace(9), "minecraft": true, "perfil": "/juego/c"}}},
 			{"nombre": "JUEGO", "estado": "ok", "datos": []map[string]any{{"ruta": "/juego/a", "logs": []map[string]any{
-				{"archivo": "/juego/a/logs/latest.log", "modificado": hace(3), "mods": []mod{{ID: "ejemplo"}}}}}}},
+				{"archivo": "/juego/a/logs/latest.log", "hora_lista": hora(hace(14)), "modificado": hace(3), "mods": []mod{{ID: "ejemplo"}}}}}}},
 		}})
 		r, err := Analizar(b, f)
 		if err != nil || len(niveles(r, "ALTA")) != altas {
@@ -273,11 +339,11 @@ func TestContenidoRenombrado(t *testing.T) {
 		"entrada": {Mods: []mod{{ID: "otro", Clases: []string{"demo.ejemplo.Main::init"}}}},
 		"interno": {Internos: []jarInterno{{Ruta: "META-INF/jars/x.jar", Mods: []mod{{ID: "ejemplo"}}}}},
 	} {
-		if len(cl.coincidencias(j)) != 1 {
+		if pruebas, _ := cl.coincidencias(j); len(pruebas) != 1 {
 			t.Errorf("%s sin detectar", nombre)
 		}
 	}
-	if len(cl.coincidencias(jarDisco{Mods: []mod{{ID: "ejemplos", Mixins: []string{"ejemplos.mixins.json"}, Clases: []string{"demo.ejemplos.Main"}}}})) != 0 {
+	if pruebas, _ := cl.coincidencias(jarDisco{Mods: []mod{{ID: "ejemplos", Mixins: []string{"ejemplos.mixins.json"}, Clases: []string{"demo.ejemplos.Main"}}}}); len(pruebas) != 0 {
 		t.Error("coincidencia por prefijo parcial")
 	}
 	b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
@@ -327,7 +393,10 @@ func TestJarDisabledSoloEnDiscoReducePrioridad(t *testing.T) {
 			t.Errorf("hallazgo sin %q: %s", frase, texto)
 		}
 	}
-	for _, ruta := range []string{"/tmp/otra-copia.jar", "/tmp/abierto.jar.disabled", "/tmp/borrado.jar.disabled"} {
+	if h := porRuta["/tmp/otra-copia.jar"]; h.Nivel != "MEDIA" || h.Tipo != "En disco" {
+		t.Fatal("se atribuyó uso a la copia en disco")
+	}
+	for _, ruta := range []string{"/tmp/abierto.jar.disabled", "/tmp/borrado.jar.disabled"} {
 		if h, ok := porRuta[ruta]; !ok || h.Nivel != "ALTA" {
 			t.Errorf("se perdió o bajó evidencia independiente de %s: %+v", ruta, h)
 		}
@@ -343,23 +412,55 @@ func TestAbrirSoloArchivos(t *testing.T) {
 	}
 }
 
-func TestSesionUnicaSinPerfil(t *testing.T) {
-	f := &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Mods: []string{"ejemplo"}}}}
-	log := func(ruta string, min float64) map[string]any {
-		return map[string]any{"ruta": ruta, "latest_log": hace(min), "logs": []map[string]any{{"archivo": ruta + "/logs/latest.log", "modificado": hace(min), "mods": []mod{{ID: "ejemplo"}}}}}
+func TestVinculoConElArranque(t *testing.T) {
+	inicio := time.Date(2026, 12, 6, 23, 59, 55, 850000000, ss.Location())
+	if _, ok := horaLista("00:00:02", inicio, inicio.Add(24*time.Hour)); !ok {
+		t.Fatal("se descartó una hora que solo ocurrió una vez")
 	}
-	for altas, juegos := range map[int][]map[string]any{
-		1: {log("/juego/a", 3), log("/juego/b", 90), {"ruta": "/juego/c", "latest_log": hace(-60)}},
-		0: {log("/juego/a", 3), {"ruta": "/juego/b", "latest_log": hace(4)}},
+	if _, ok := horaLista("00:00:02", inicio, inicio.Add(25*time.Hour)); ok {
+		t.Fatal("la hora sin fecha coincide con dos días")
+	}
+	perfil := `C:\Juego`
+	confirmado := true
+	p := procesoJava{PID: 7, Minecraft: &confirmado, Inicio: inicio, Perfil: &perfil}
+	a := analisis{c: crudo{Inicio: inicio.Add(time.Hour)}, lectura: inicio.Add(time.Hour)}
+	const ruta = "c:/juego/logs/latest.log"
+	for _, tc := range []struct {
+		nombre, hora string
+		parcial      bool
+		espera       int
+	}{
+		{"mismo segundo", "23:59:55", false, registroReciente},
+		{"medianoche", "00:00:02", false, registroReciente},
+		{"lista anterior", "23:59:54", false, registroSinSesion},
+		{"hora ausente", "", false, registroSinSesion},
+		{"hora inválida", "24:00:01", false, registroSinSesion},
+		{"después de la escritura", "00:00:40", false, registroSinSesion},
+		{"lista incompleta", "00:00:02", true, registroSinSesion},
 	} {
-		b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
-			{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{{"pid": 7, "inicio": hace(15), "minecraft": true, "perfil": ""}}},
-			{"nombre": "JUEGO", "estado": "ok", "datos": juegos},
-		}})
-		r, err := Analizar(b, f)
-		if err != nil || len(niveles(r, "ALTA")) != altas {
-			t.Errorf("esperadas %d: %v %v", altas, err, niveles(r, "ALTA"))
+		t.Run(tc.nombre, func(t *testing.T) {
+			a.sesiones = []procesoJava{p}
+			clase, fecha, pid := a.claseRegistro(ruta, inicio.Add(time.Minute/2), tc.hora, tc.parcial)
+			if clase != tc.espera || (pid == 7) != (clase == registroReciente) {
+				t.Fatal(clase, pid)
+			}
+			if clase == registroReciente && (hora(fecha) != tc.hora || fecha.Before(inicio.Truncate(time.Second))) {
+				t.Fatal(fecha)
+			}
+		})
+	}
+	sinPerfil, sinConfirmar := p, p
+	sinPerfil.Perfil = nil
+	sinConfirmar.Minecraft = nil
+	for _, sesiones := range [][]procesoJava{{sinPerfil}, {sinConfirmar}, {p, p}} {
+		a.sesiones = sesiones
+		if clase, _, _ := a.claseRegistro(ruta, inicio.Add(time.Minute), "00:00:02", false); clase != registroSinSesion {
+			t.Fatal("sesión ambigua atribuida al juego")
 		}
+	}
+	a.sesiones = []procesoJava{p}
+	if clase, _, _ := a.claseRegistro(ruta, inicio.Add(45*time.Minute), "00:33:00", false); clase != registroSinSesion {
+		t.Fatal("lista ajena al arranque")
 	}
 }
 
@@ -385,5 +486,68 @@ func TestJarBorradoYReemplazado(t *testing.T) {
 	}
 	if len(r.Archivos) != 1 || r.Archivos[0].Estado != "borrado, abierto por Minecraft" {
 		t.Errorf("%+v", r.Archivos)
+	}
+}
+
+func TestCargadorConAcceso(t *testing.T) {
+	for _, tc := range []struct {
+		nombre, acceso       string
+		validada, confirmado bool
+		nivel                string
+	}{
+		{"permiso de escritura", "0x20", true, true, "ALTA"},
+		{"firma sin validar", "0x20", false, true, "MEDIA"},
+		{"consulta", "0x400", true, true, "MEDIA"},
+		{"otro Java", "0x22", true, false, "MEDIA"},
+	} {
+		t.Run(tc.nombre, func(t *testing.T) {
+			proceso := map[string]any{"pid": 99, "ruta": `C:\apps\demo.exe`, "firmante": "Empresa Ejemplo LLC", "firmado": tc.validada, "acceso": tc.acceso}
+			b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "secciones": []map[string]any{
+				{"nombre": "PROCESOS", "estado": "ok", "datos": []any{proceso}},
+				{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{{"pid": 7, "inicio": hace(10), "minecraft": tc.confirmado, "handles_con_escritura": []any{proceso}}}},
+			}})
+			r, err := Analizar(b, firmasX)
+			if err != nil || len(r.Hallazgos) != 1 || r.Hallazgos[0].Nivel != tc.nivel || r.Hallazgos[0].Cliente != "ClienteX" {
+				t.Fatalf("%v %+v", err, r)
+			}
+			if (r.Hallazgos[0].Tipo == "Acceso al juego") != tc.confirmado {
+				t.Fatal(r.Hallazgos[0])
+			}
+		})
+	}
+}
+
+func TestCoberturaMemoriaWindows(t *testing.T) {
+	for _, bytes := range []int{0, 12345} {
+		b, _ := json.Marshal(map[string]any{"version": "0.9.5", "ss_iniciada": ss, "secciones": []map[string]any{
+			{"nombre": "JARS", "estado": "ok", "datos": []any{}},
+			{"nombre": "JUEGO", "estado": "ok", "datos": []any{}},
+			{"nombre": "JAVAW", "estado": "ok", "datos": []map[string]any{{"pid": 7, "inicio": hace(10), "minecraft": true,
+				"bytes_leidos": bytes, "clientes_comparados": 1, "clientes_lista": 5, "coincidencias_memoria": []Coincidencia{{Cliente: "ClienteX", Cantidad: 2, Total: 2}}}}},
+		}})
+		r, err := Analizar(b, firmasX)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes == 0 {
+			if len(r.Hallazgos) != 0 || !strings.Contains(resumenCobertura(r), "sin lectura de memoria") {
+				t.Fatal("se aceptaron coincidencias sin lectura", r.Hallazgos)
+			}
+		} else if len(niveles(r, "ALTA")) != 1 || !strings.Contains(resumenCobertura(r), "1/5 clientes") {
+			t.Fatal(resumenCobertura(r), r.Hallazgos)
+		}
+		registro, err := Registro(b, firmasX)
+		var salida registroSalida
+		if err != nil || json.Unmarshal(registro, &salida) != nil || slices.Contains(salida.Cobertura.FuentesParciales, "JAVAW") != (bytes == 0) {
+			t.Fatal(err, salida.Cobertura)
+		}
+	}
+}
+
+func TestCopiaAcortaSoloElHistorial(t *testing.T) {
+	r := &Resultado{Hallazgos: []Hallazgo{{Seccion: "JUEGO", Tipo: "Registro archivado", Rutas: []string{"uno.log.gz", "dos.log.gz", "tres.log.gz", "cuatro.log.gz"}, Prueba: []string{"uno", "dos", "tres", "cuatro"}}}}
+	copia := texto(r, 30)
+	if !strings.Contains(copia, "3 de 4 registros") || strings.Contains(copia, "cuatro") || !strings.Contains(Texto(r), "cuatro.log.gz") {
+		t.Fatal(copia)
 	}
 }

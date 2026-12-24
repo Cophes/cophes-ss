@@ -29,6 +29,7 @@ type jarInterno struct {
 
 type jarDisco struct {
 	Ruta       string            `json:"ruta"`
+	Origen     string            `json:"origen"`
 	SHA256     string            `json:"sha256"`
 	Mods       []mod             `json:"mods"`
 	Paquetes   []string          `json:"paquetes"`
@@ -56,15 +57,16 @@ func (j jarDisco) deshabilitadoSoloEnDisco() bool {
 	return !j.Abierto && !j.Borrado && strings.HasSuffix(strings.ToLower(j.Ruta), ".jar.disabled")
 }
 
-// coincidencias compara un JAR y sus JAR internos con los indicadores del cliente.
-func (cl Cliente) coincidencias(j jarDisco) []string {
+// coincidencias indica si el archivo principal también coincide.
+func (cl Cliente) coincidencias(j jarDisco) ([]string, bool) {
 	prueba := cl.contenido(jarInterno{SHA256: j.SHA256, Mods: j.Mods, Paquetes: j.Paquetes})
+	principal := len(prueba) > 0
 	for _, i := range j.Internos {
 		for _, p := range cl.contenido(i) {
 			prueba = append(prueba, "JAR interno "+base(i.Ruta)+" · "+p)
 		}
 	}
-	return prueba
+	return prueba, principal
 }
 
 func (cl Cliente) contenido(j jarInterno) []string {
@@ -102,7 +104,7 @@ func (a *analisis) aviso(s string) {
 	}
 }
 
-var seccionesEsperadas = []string{"PROCESOS", "CANALES", "JAVAW", "DNS", "VENTANAS", "SERVICIOS", "RASTROS BORRADOS", "PREFETCH", "BAM", "JARS", "UBICACIONES", "JUEGO", "EVENTOS", "OTROS RASTROS"}
+var seccionesEsperadas = []string{"PROCESOS", "CANALES", "JAVAW", "DNS", "VENTANAS", "SERVICIOS", "RASTROS BORRADOS", "PREFETCH", "BAM", "JARS", "UBICACIONES", "JUEGO", "EVENTOS", "OTROS RASTROS", "ENTORNO"}
 
 func (a *analisis) cobertura(f *Firmas) {
 	if a.c.Inicio.IsZero() {
@@ -110,19 +112,17 @@ func (a *analisis) cobertura(f *Firmas) {
 	}
 	esperadas := seccionesEsperadas
 	if a.c.Plataforma == "linux" {
-		esperadas = []string{"JAVAW", "JARS", "JUEGO"}
+		esperadas = []string{"JAVAW", "JARS", "JUEGO", "HISTORIAL", "ENTORNO"}
 		if versionConMemoriaLinux(a.c.Version) {
 			esperadas = append(esperadas, "MEMORIA")
 		}
 	}
 	for _, nombre := range esperadas {
 		if !slices.ContainsFunc(a.c.Secciones, func(s seccionCruda) bool {
-			if nombre == "MEMORIA" {
-				return s.Nombre == nombre
-			}
-			return strings.HasPrefix(s.Nombre, nombre)
+			return s.Nombre == nombre || nombre == "RASTROS BORRADOS" && s.Nombre == "RASTROS BORRADOS (USN)"
 		}) {
 			a.aviso(nombre + ": sección ausente")
+			a.r.Datos = append(a.r.Datos, Bloque{Seccion: nombre, Estado: "ausente"})
 		}
 	}
 	if f == nil || len(f.Clientes) == 0 {
@@ -419,56 +419,67 @@ func (h Hallazgo) esRegistroJuego() bool {
 	return h.Seccion == "JUEGO" && h.Tipo != "Carpeta en disco"
 }
 
-// sesionDe: instancia cuya carpeta de juego contiene el registro.
+// sesionDe localiza una sola instancia confirmada para la ruta del registro.
 func (a *analisis) sesionDe(ruta string) procesoJava {
-	con := false
-	var s procesoJava
-	limpia := func(r string) string {
+	var sesion procesoJava
+	normalizar := func(r string) string {
 		if a.c.Plataforma != "linux" {
 			r = strings.ReplaceAll(r, "/", `\`)
 		}
-		return a.clave(strings.TrimRight(r, `\/`))
+		return a.clave(r)
 	}
 	for _, p := range a.sesiones {
-		if p.Perfil == nil {
+		if p.Perfil == nil || *p.Perfil == "" || p.Minecraft == nil || !*p.Minecraft {
 			continue
 		}
-		con = true
-		if *p.Perfil != "" && limpia(*p.Perfil) == limpia(dir(dir(ruta))) && !p.Inicio.After(a.c.Inicio) && !p.Inicio.Before(s.Inicio) {
-			s = p
+		if normalizar(a.unir(*p.Perfil, "logs", "latest.log")) != normalizar(ruta) {
+			continue
 		}
+		if sesion.PID != 0 {
+			return procesoJava{}
+		}
+		sesion = p
 	}
-	if !con || len(a.sesiones) == 1 && *a.sesiones[0].Perfil == "" && a.recientes == 1 {
-		return a.juego
-	}
-	return s
+	return sesion
 }
 
-func (a *analisis) claseRegistro(ruta string, modificado time.Time) int {
-	inicio := a.sesionDe(ruta).Inicio
-	switch {
-	case strings.HasSuffix(strings.ToLower(ruta), ".log.gz"):
-		return registroComprimido
-	case inicio.IsZero() || modificado.IsZero() || modificado.After(a.lectura):
-		return registroSinSesion
-	case modificado.Before(inicio):
-		return registroAnterior
-	case !strings.EqualFold(base(ruta), "latest.log"):
-		return registroSinSesion
-	default:
-		return registroReciente
+// horaLista sitúa la hora sin fecha de la lista en el arranque de Java.
+func horaLista(valor string, inicio, fin time.Time) (time.Time, bool) {
+	reloj, err := time.Parse("15:04:05", valor)
+	if err != nil || len(valor) != 8 || inicio.IsZero() || fin.Before(inicio) {
+		return time.Time{}, false
 	}
+	inicio = inicio.Truncate(time.Second)
+	t := time.Date(inicio.Year(), inicio.Month(), inicio.Day(), reloj.Hour(), reloj.Minute(), reloj.Second(), 0, inicio.Location())
+	if t.Before(inicio) {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t, !t.After(fin) && t.AddDate(0, 0, 1).After(fin) && t.Sub(inicio) <= 5*time.Minute
+}
+
+func (a *analisis) claseRegistro(ruta string, modificado time.Time, hora string, parcial bool) (int, time.Time, uint32) {
+	if strings.HasSuffix(strings.ToLower(ruta), ".log.gz") {
+		return registroComprimido, modificado, 0
+	}
+	p := a.sesionDe(ruta)
+	if !modificado.IsZero() && (modificado.Before(p.Inicio) || p.PID == 0 && modificado.Before(a.juego.Inicio)) {
+		return registroAnterior, modificado, 0
+	}
+	if !parcial && p.PID != 0 && !p.Inicio.After(a.c.Inicio) && !modificado.After(a.lectura) {
+		inicio := p.Inicio.In(a.c.Inicio.Location())
+		if t, ok := horaLista(hora, inicio, modificado); ok && !t.After(a.c.Inicio) {
+			return registroReciente, t, p.PID
+		}
+	}
+	return registroSinSesion, modificado, 0
 }
 
 func (a *analisis) agregarRegistro(clase int, g grupoRegistros, id, cliente string) {
 	h := Hallazgo{
 		Nivel: "MEDIA", Seccion: "JUEGO", Cliente: cliente, Rutas: g.rutas, Hora: g.ultimo, Prueba: g.pruebas,
-		Titulo: fmt.Sprintf("ID %s asociado a %s · registros del juego: %d (último cambio %s)", id, cliente, len(g.rutas), antesDe(g.ultimo, a.c.Inicio)),
-		Que:    fmt.Sprintf("El ID %s de la lista de mods coincide con %s.", id, cliente),
+		Que: fmt.Sprintf("El ID %s de la lista de mods coincide con %s.", id, cliente),
 	}
 	switch clase {
-	case registroReciente:
-		h.Nivel = "ALTA"
 	case registroAnterior:
 		h.Tipo = "Registro anterior al juego"
 		h.Limite = "El registro se modificó antes del inicio del juego."
@@ -477,10 +488,11 @@ func (a *analisis) agregarRegistro(clase int, g grupoRegistros, id, cliente stri
 		h.Limite = "La fecha puede ser la de compresión al reiniciar. Este archivo no identifica la sesión actual."
 	case registroSinSesion:
 		h.Tipo = "Registro sin sesión confirmada"
-		h.Limite = "No se pudo vincular esta lista de mods a una instancia activa concreta."
+		h.Limite = "Falta una coincidencia única de carpeta y hora de arranque con un proceso de Minecraft. La hora mostrada es la de modificación del archivo."
 	}
-	if h.Tipo != "" {
-		h.Titulo = h.Tipo + " · " + h.Titulo
+	h.Titulo = cliente + " · " + h.Tipo + " · " + base(g.rutas[0])
+	if len(g.rutas) > 1 {
+		h.Titulo = fmt.Sprintf("%s · %s · %d archivos", cliente, h.Tipo, len(g.rutas))
 	}
 	a.r.Hallazgos = append(a.r.Hallazgos, h)
 }

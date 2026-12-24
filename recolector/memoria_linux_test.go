@@ -63,7 +63,7 @@ func TestMemoriaResidente(t *testing.T) {
 	}
 	leer := func(n int64) memoriaJuego {
 		var m memoriaJuego
-		leerResidentes(&m, []regionJuego{{0, int64(len(datos))}}, bytes.NewReader(entradas), bytes.NewReader(datos), nuevoDetectorJuego(firmasMemoriaPrueba()), &presupuestoMemoria{n, time.Now().Add(time.Second)})
+		leerResidentes(&m, []regionJuego{{0, int64(len(datos))}}, bytes.NewReader(entradas), bytes.NewReader(datos), firmasMemoriaPrueba().NuevoDetector(), &presupuestoMemoria{n, time.Now().Add(time.Second)})
 		return m
 	}
 	m := leer(maxMemoriaSS)
@@ -90,7 +90,7 @@ func TestMemoriaResidente(t *testing.T) {
 		t.Fatal("se cruzó una página ausente", x)
 	}
 	var fallo memoriaJuego
-	leerResidentes(&fallo, []regionJuego{{0, int64(pag)}}, bytes.NewReader(nil), bytes.NewReader(datos), nuevoDetectorJuego(firmasMemoriaPrueba()), &presupuestoMemoria{maxMemoriaSS, time.Now().Add(time.Second)})
+	leerResidentes(&fallo, []regionJuego{{0, int64(pag)}}, bytes.NewReader(nil), bytes.NewReader(datos), firmasMemoriaPrueba().NuevoDetector(), &presupuestoMemoria{maxMemoriaSS, time.Now().Add(time.Second)})
 	if fallo.Estado != "error" || fallo.Leidos != 0 {
 		t.Fatal(fallo)
 	}
@@ -108,7 +108,7 @@ func TestMemoriaSinJuego(t *testing.T) {
 	if mismoJuego(p) {
 		t.Fatal("se aceptó un proceso ajeno al juego")
 	}
-	if nuevoDetectorJuego(nil).solape != 0 {
+	if (*informe.Firmas)(nil).NuevoDetector().Solape != 0 {
 		t.Fatal("reglas sin cargar")
 	}
 }
@@ -148,7 +148,7 @@ public class Main {
 	}
 	defer func() { in.Close(); cmd.Wait() }()
 	marcas := make([]byte, 128)
-	copy(marcas, "marca-demo-primera marca-demo-segunda")
+	copy(marcas, "marca-demo-primera marca-demo-segunda\x00org/demo/Primera\x00org.demo.Segunda\x00Host: demo.example\x00")
 	if _, err = in.Write(marcas); err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +171,12 @@ public class Main {
 	}
 	p := procesoJavaLinux{PID: pid, dir: proc, ticks: ticks, Ruta: ruta, argv: cmd.Args, Minecraft: true}
 	tope := presupuestoMemoria{maxMemoriaSS, time.Now().Add(10 * time.Second)}
-	m := revisarMemoriaJuego(p, firmasMemoriaPrueba(), &tope)
+	firmas := firmasMemoriaPrueba()
+	firmas.Clientes = append(firmas.Clientes, informe.Cliente{Nombre: "Clases", Paquetes: []string{"org/demo"}}, informe.Cliente{Nombre: "Previo", MemoriaPrevia: "Host: demo.example"}, informe.Cliente{Nombre: "SoloDisco"})
+	m := revisarMemoriaJuego(p, firmas, &tope)
 	t.Logf("estado %s, %.1f MiB, %d regiones, %d bibliotecas, %d fallos, intercambio %d, límite %v", m.Estado, float64(m.Leidos)/(1<<20), m.Regiones, m.Bibliotecas, m.Fallos, m.Intercambio, m.Limite)
-	if m.Leidos <= 0 || len(m.Coincidencias) != 1 || m.Coincidencias[0].Cantidad != 2 {
-		t.Fatal("no reconoció los dos indicadores", m)
+	if m.Leidos <= 0 || m.Comparados != 3 || m.Clientes != 4 || len(m.Coincidencias) != 3 || m.Coincidencias[0].Cantidad != 2 || m.Coincidencias[1].Clases != 2 || !m.Coincidencias[2].Previa {
+		t.Fatal("indicadores de la JVM", m)
 	}
 	p.ticks++
 	if x := revisarMemoriaJuego(p, firmasMemoriaPrueba(), &tope); x.Estado != "cambio" || x.Leidos != 0 || len(x.Coincidencias) > 0 {
@@ -202,5 +204,26 @@ func TestMemoriaOmitida(t *testing.T) {
 		if m.PID != procesosLinux[i].PID || m.Estado != "omitida" || m.Leidos != 0 || m.Regiones != 0 || m.Bibliotecas != 0 {
 			t.Fatal(m)
 		}
+	}
+}
+
+func TestMemoriaClasesYMarca(t *testing.T) {
+	f := &informe.Firmas{Clientes: []informe.Cliente{{Nombre: "Demo", Paquetes: []string{"org/demo"}}, {Nombre: "Otro", MemoriaPrevia: "Host: demo.example"}, {Nombre: "Disco"}}}
+	datos := make([]byte, bloqueMemoria*3)
+	copy(datos[bloqueMemoria-5:], "org/demo/Una")
+	copy(datos[200:], "org.demo.Una")
+	copy(datos[400:], "org.demo.Dos")
+	for i, c := range []byte("Host: demo.example") {
+		datos[2*bloqueMemoria-8+2*i] = c
+	}
+	pag := os.Getpagesize()
+	entradas := make([]byte, len(datos)/pag*8)
+	for i := 0; i < len(entradas); i += 8 {
+		binary.NativeEndian.PutUint64(entradas[i:], 1<<63)
+	}
+	var m memoriaJuego
+	leerResidentes(&m, []regionJuego{{0, int64(len(datos))}}, bytes.NewReader(entradas), bytes.NewReader(datos), f.NuevoDetector(), &presupuestoMemoria{maxMemoriaSS, time.Now().Add(time.Second)})
+	if m.Estado != "completa" || m.Comparados != 2 || len(m.Coincidencias) != 2 || m.Coincidencias[0].Clases != 2 || !m.Coincidencias[1].Previa {
+		t.Fatal(m)
 	}
 }

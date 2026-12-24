@@ -81,8 +81,22 @@ func TestPerfilesLinux(t *testing.T) {
 		t.Fatalf("logs: %v %v", err, j)
 	}
 	b, _ := json.Marshal(j)
-	if bytes.Contains(b, []byte("privado")) || !bytes.Contains(b, []byte("encontrado_en_jars_analizados")) {
+	if bytes.Contains(b, []byte("privado")) || !bytes.Contains(b, []byte(`"estado_en_jars":"encontrado_en_jars_analizados"`)) || !bytes.Contains(b, []byte(`"hora_lista":"11:11:11"`)) {
 		t.Fatal("contenido del registro incorrecto")
+	}
+}
+
+func TestRegistrosOmitidos(t *testing.T) {
+	home := perfilPrueba(t)
+	for i := range maxLogs + 3 {
+		crearArchivo(t, filepath.Join(home, ".minecraft/logs", fmt.Sprintf("%d.log", i)), nil)
+	}
+	if err := jarsLinux(&Seccion{}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Seccion{}
+	if err := juego(s); err != nil || s.Estado != "parcial" || len(s.Hallazgos) == 0 || !strings.Contains(s.Hallazgos[0].Texto, "3 omitidos de los últimos 14 días") {
+		t.Fatal(err, s.Hallazgos)
 	}
 }
 
@@ -133,6 +147,7 @@ func TestCoberturaYRutasLinux(t *testing.T) {
 		{"nombre": "JAVAW", "estado": "ok", "datos": []any{map[string]any{"minecraft": true, "pid": 123, "inicio": now.Add(-time.Minute), "ruta": "/usr/bin/java"}}},
 		{"nombre": "JARS", "estado": "ok", "datos": []any{}},
 		{"nombre": "JUEGO", "estado": "ok", "datos": []any{}},
+		{"nombre": "HISTORIAL", "estado": "ok"}, {"nombre": "ENTORNO", "estado": "ok"},
 	}
 	analizar := func() *informe.Resultado {
 		b, _ := json.Marshal(map[string]any{"plataforma": "linux", "sistema": "Linux amd64", "ss_iniciada": now, "secciones": secciones})
@@ -219,7 +234,27 @@ func TestPerfilLinuxAislado(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := s.Datos.([]JarEncontrado)
-	if len(j) != 1 || filepath.Base(j[0].Ruta) != "prueba.jar" || modsPresentes["mod_prueba"] {
+	if len(j) != 1 || filepath.Base(j[0].Ruta) != "prueba.jar" || len(modsPresentes) != 0 {
 		t.Fatal("un archivo del perfil se trató como instalado o se siguió un enlace")
+	}
+}
+
+func TestLogsPorPerfilLinux(t *testing.T) {
+	home := perfilPrueba(t)
+	a, b := filepath.Join(home, "A"), filepath.Join(home, "B")
+	dirsActivosLinux = []string{a, b}
+	crearArchivo(t, filepath.Join(a, "mods", "demo.jar"), contenidoJar(t, "demo", 512))
+	crearArchivo(t, filepath.Join(a, "logs", "latest.log"), []byte("[10:00:00] [main/INFO] [FML]: Forge Mod Loader version 14.23.5.2860 for Minecraft 1.12.2 loading\n"))
+	crearArchivo(t, filepath.Join(b, "logs", "latest.log"), []byte("[10:00:00] [main/INFO]: Loading 1 mods:\n\t- demo 1.0\n"))
+	if err := jarsLinux(&Seccion{}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Seccion{}
+	if err := juego(s); err != nil || s.Estado != "parcial" {
+		t.Fatalf("falta el aviso de Forge %v %s", err, s.Estado)
+	}
+	datos, _ := json.Marshal(s)
+	if !bytes.Contains(datos, []byte("otro formato de lista")) || !bytes.Contains(datos, []byte("no_encontrado_en_jars_analizados")) {
+		t.Fatal("no se distinguieron las dos instancias")
 	}
 }

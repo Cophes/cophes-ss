@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -33,6 +32,8 @@ type memoriaJuego struct {
 	Intercambio   int64                  `json:"intercambio,omitempty"`
 	Fallos        int                    `json:"fallos,omitempty"`
 	Limite        bool                   `json:"limite,omitempty"`
+	Comparados    int                    `json:"clientes_comparados,omitempty"`
+	Clientes      int                    `json:"clientes_lista,omitempty"`
 	Coincidencias []informe.Coincidencia `json:"coincidencias_memoria,omitempty"`
 }
 
@@ -94,69 +95,16 @@ func mapasJuego(r io.Reader, m *memoriaJuego) ([]regionJuego, bool) {
 	return regiones, jvm && sc.Err() == nil
 }
 
-type marcaJuego struct {
-	ascii, ancha []byte
-	indice       int
-	vista        bool
-}
-
-type detectorJuego struct {
-	marcas  []marcaJuego
-	cuentas []informe.Coincidencia
-	solape  int
-}
-
-func nuevoDetectorJuego(f *informe.Firmas) detectorJuego {
-	var d detectorJuego
-	if !f.ListaReal() {
-		return d
-	}
-	for _, cl := range f.Clientes {
-		vistos := map[string]bool{}
-		for _, original := range cl.Memoria {
-			v := strings.ToLower(strings.TrimSpace(original))
-			if len(v) < 6 || len(v) > 512 || vistos[v] || strings.IndexFunc(v, func(r rune) bool { return r < 32 || r > 126 }) >= 0 {
-				continue
-			}
-			vistos[v] = true
-			ancha := make([]byte, 2*len(v))
-			for i := range v {
-				ancha[i*2] = v[i]
-			}
-			d.solape = max(d.solape, len(ancha)-1)
-			d.marcas = append(d.marcas, marcaJuego{ascii: []byte(v), ancha: ancha, indice: len(d.cuentas)})
-		}
-		d.cuentas = append(d.cuentas, informe.Coincidencia{Cliente: cl.Nombre, Total: len(vistos)})
-	}
-	return d
-}
-
-// comparar cuenta cada indicador una sola vez.
-func (d *detectorJuego) comparar(b []byte) {
-	for i, v := range b {
-		if v >= 'A' && v <= 'Z' {
-			b[i] = v + 32
-		}
-	}
-	for i := range d.marcas {
-		m := &d.marcas[i]
-		if !m.vista && (bytes.Contains(b, m.ascii) || bytes.Contains(b, m.ancha)) {
-			m.vista = true
-			d.cuentas[m.indice].Cantidad++
-		}
-	}
-}
-
 type presupuestoMemoria struct {
 	restante int64
 	fin      time.Time
 }
 
 // leerResidentes compara bloques contiguos de páginas presentes en RAM.
-func leerResidentes(m *memoriaJuego, regiones []regionJuego, paginas, mem io.ReaderAt, d detectorJuego, tope *presupuestoMemoria) {
+func leerResidentes(m *memoriaJuego, regiones []regionJuego, paginas, mem io.ReaderAt, d *informe.DetectorMemoria, tope *presupuestoMemoria) {
 	pag := int64(os.Getpagesize())
 	indice := make([]byte, 8*4096)
-	buf := make([]byte, bloqueMemoria+d.solape)
+	buf := make([]byte, bloqueMemoria+d.Solape)
 	defer clear(buf)
 recorrido:
 	for _, r := range regiones {
@@ -204,7 +152,7 @@ recorrido:
 				tope.restante -= cantidad
 				pos += cantidad
 				b := buf[:cola+n]
-				d.comparar(b)
+				d.Comparar(b, cola)
 				if err != nil || int64(n) != cantidad {
 					cola = 0
 					m.Fallos++
@@ -212,16 +160,14 @@ recorrido:
 						break recorrido
 					}
 				} else {
-					cola = min(len(b), d.solape)
+					cola = min(len(b), d.Solape)
 					copy(buf[:cola], b[len(b)-cola:])
 				}
 			}
 		}
 	}
-	for _, c := range d.cuentas {
-		if c.Cantidad > 0 {
-			m.Coincidencias = append(m.Coincidencias, c)
-		}
+	if m.Leidos > 0 {
+		m.Coincidencias, m.Comparados = d.Resultado()
 	}
 	switch {
 	case m.Leidos == 0 && m.Limite:
@@ -295,8 +241,8 @@ func revisarMemoriaJuego(p procesoJavaLinux, f *informe.Firmas, tope *presupuest
 		m.Estado = "sin_regiones"
 		return
 	}
-	d := nuevoDetectorJuego(f)
-	if len(d.marcas) == 0 {
+	d := f.NuevoDetector()
+	if d.Solape == 0 {
 		m.Estado = "sin_firmas"
 		return
 	}
@@ -321,6 +267,9 @@ func revisarMemoriaJuego(p procesoJavaLinux, f *informe.Firmas, tope *presupuest
 		return
 	}
 	leerResidentes(&m, regiones, paginas, mem, d, tope)
+	if m.Leidos > 0 {
+		m.Clientes = len(f.Clientes)
+	}
 	return
 }
 
@@ -357,7 +306,7 @@ func memoriaLinux(s *Seccion) error {
 			s.alerta("MEDIA", time.Time{}, nil, "Minecraft PID %d · %d JAR mapeados con marca de borrado. Una actualización también puede causarlo.", m.PID, m.JarsBorrados)
 		}
 		if m.Leidos > 0 {
-			s.add("ok", "PID %d · %.1f MiB de memoria privada residente revisados", m.PID, float64(m.Leidos)/(1<<20))
+			s.add("ok", "PID %d · %.1f MiB de memoria privada residente revisados · %d/%d clientes comparados", m.PID, float64(m.Leidos)/(1<<20), m.Comparados, m.Clientes)
 		}
 		if m.Estado != "completa" {
 			s.Estado = "parcial"

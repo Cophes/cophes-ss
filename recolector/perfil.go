@@ -84,7 +84,7 @@ func revisarPerfil(s *Seccion, home string, hallados []JarEncontrado) []JarEncon
 		}
 	}
 	r.recorrer(".", 0)
-	s.add("ok", "Perfil · %d carpetas · %d archivos Java analizados · %d con indicios", r.carpetas, r.analizados, len(r.alertas))
+	s.add("ok", "Perfil · %d carpetas · %d archivos Java adicionales · %d con indicios", r.carpetas, r.analizados, len(r.alertas))
 	s.add("", "%d exclusiones por ubicación, enlaces o archivos no locales", r.excluidos)
 	if r.fallos+r.omitidos > 0 {
 		s.Estado = "parcial"

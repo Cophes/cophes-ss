@@ -112,8 +112,8 @@ func avisoMemoria(pids []uint32, cols int, color bool) string {
 	a.texto(amarillo+"\x1b[1m", "PERMISO ADICIONAL   /   Memoria de Minecraft")
 	a.texto("", "Solo en esta revisión y con tu cuenta · PID "+strings.Join(ids, ", "))
 	a.texto("", "La memoria del juego puede contener datos privados. Se buscan indicios de clientes y se guardan resultados técnicos, sin volcados.")
-	a.texto(verde, "S + Enter   Autorizar si el sistema lo permite")
-	a.texto("", "Enter       Seguir sin revisar la memoria")
+	a.texto(verde, "S + Enter   Permitir la lectura de memoria del juego")
+	a.texto("", "Enter       Omitir la memoria y seguir con el resto")
 	return a.mostrar(cols, 0)
 }
 

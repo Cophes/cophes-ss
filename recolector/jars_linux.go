@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mcss/recolector/jarinfo"
+	"mcss/recolector/minecraftlogs"
 )
 
 const (
@@ -201,9 +202,11 @@ func jarsLinux(s *Seccion) error {
 		}
 	}
 	hallados, fallos := analizarJars(b.candidatos, min(4, runtime.GOMAXPROCS(0)))
-	modsPresentes = make(map[string]bool)
+	modsPresentes = make(minecraftlogs.Indice)
 	for _, j := range hallados {
-		anotarMods(j.Info)
+		if !j.Borrado {
+			anotarMods(j.Info)
+		}
 	}
 	juego := len(hallados)
 	hallados = revisarPerfil(s, home, hallados)

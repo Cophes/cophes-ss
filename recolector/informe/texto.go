@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const textoPrioridad = "ALTA y MEDIA indican qué revisar primero.\nEl staff aplica el reglamento del servidor."
+const textoPrioridad = "ALTA · revisar primero    MEDIA · revisar con contexto\nLa prioridad por sí sola no demuestra uso en el servidor."
 
 // Cabecera: las dos primeras lineas de la pantalla y del informe.
 func (r *Resultado) Cabecera() []string {
@@ -20,6 +20,12 @@ func (r *Resultado) Cabecera() []string {
 // TituloVeredicto: estado del análisis y coincidencias asociadas.
 func (r *Resultado) TituloVeredicto() string {
 	t := r.Veredicto
+	if t == "SIN COINCIDENCIAS" {
+		if r.memoriaClientes != "" {
+			return t + " · memoria · " + r.memoriaClientes
+		}
+		return t + " · memoria · sin recuento de clientes"
+	}
 	if r.Cliente != "" {
 		t += " · coincidencias: " + r.Cliente
 	}
@@ -39,8 +45,14 @@ func resumenCobertura(r *Resultado) string {
 		etiqueta = "aviso"
 	}
 	resumen := fmt.Sprintf("COBERTURA · %d/%d secciones completas · %d %s", completas, len(r.Datos), avisos, etiqueta)
-	if r.Plataforma == "linux" && r.memoriaCobertura != "" {
+	if r.memoriaCobertura != "" {
 		resumen += " · " + r.memoriaCobertura
+	}
+	if r.memoriaClientes != "" && r.Veredicto != "SIN COINCIDENCIAS" {
+		if r.memoriaCobertura == "" {
+			resumen += " · memoria"
+		}
+		resumen += " · " + r.memoriaClientes
 	}
 	return resumen
 }
@@ -77,7 +89,10 @@ func (r *Resultado) Detalle(h Hallazgo) [][3]string {
 		d = append(d, [3]string{"Evidencia", h.Que})
 	}
 	if !h.Hora.IsZero() {
-		d = append(d, [3]string{"Cuándo", fmt.Sprintf("%s · %s", horaDia(h.Hora, r.Inicio), antesDe(h.Hora, r.Inicio))})
+		d = append(d, [3]string{"Cuándo", fmt.Sprintf("%s · %s", horaDia(h.Hora, r.Inicio), AntesDe(h.Hora, r.Inicio))})
+	}
+	if h.Limite != "" {
+		d = append(d, [3]string{"Límite", h.Limite})
 	}
 	otrasVistas := map[string]bool{}
 	primeraOtra := true
@@ -104,9 +119,6 @@ func (r *Resultado) Detalle(h Hallazgo) [][3]string {
 			}
 			d = append(d, [3]string{etOtra, otra, ruta})
 		}
-	}
-	if h.Limite != "" {
-		d = append(d, [3]string{"Límite", h.Limite})
 	}
 	for i, x := range h.Prueba {
 		d = append(d, [3]string{map[bool]string{true: "Fuente"}[i == 0], x})
@@ -181,6 +193,11 @@ func texto(r *Resultado, maxDatos int) string {
 		p("\nDETALLE · prioridad de revisión")
 		for i, h := range r.Hallazgos {
 			p("\n[%d] PRIORIDAD %s · %s", i+1, h.Nivel, h.Titulo)
+			if maxDatos != math.MaxInt && h.esRegistroJuego() && len(h.Rutas) > 3 {
+				p("  Se muestran 3 de %d registros. El TXT conserva la lista completa.", len(h.Rutas))
+				h.Rutas = h.Rutas[:3]
+				h.Prueba = h.Prueba[:min(3, len(h.Prueba))]
+			}
 			for _, d := range r.Detalle(h) {
 				p("  %-8s %s", d[0], d[1])
 			}

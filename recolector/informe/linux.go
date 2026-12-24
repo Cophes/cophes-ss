@@ -11,6 +11,8 @@ type memoriaLinuxCruda struct {
 	PID           uint32         `json:"pid"`
 	Leidos        int64          `json:"leidos"`
 	Estado        string         `json:"estado"`
+	Comparados    int            `json:"clientes_comparados"`
+	Clientes      int            `json:"clientes_lista"`
 	Coincidencias []Coincidencia `json:"coincidencias_memoria"`
 }
 
@@ -72,6 +74,7 @@ func (a *analisis) memoriaLinux() {
 			continue
 		}
 		leidos += dato.Leidos
+		a.r.clientesComparados(dato.Comparados, dato.Clientes)
 		parcial = parcial || dato.Estado == "parcial"
 		avisos := len(a.r.NoComprobado)
 		a.memoriaLinuxCoincidencias(dato)
@@ -106,22 +109,11 @@ func (a *analisis) memoriaLinuxCoincidencias(dato memoriaLinuxCruda) {
 	clientes := map[string]bool{}
 	for _, c := range dato.Coincidencias {
 		clave := strings.ToLower(strings.TrimSpace(c.Cliente))
-		if clave == "" || c.Cantidad < 1 || c.Total < c.Cantidad || clientes[clave] {
+		if !c.valida() || clientes[clave] {
 			a.aviso("MEMORIA: recuento de coincidencias inválido")
 			continue
 		}
 		clientes[clave] = true
-		nivel := "MEDIA"
-		if c.Cantidad > 1 {
-			nivel = "ALTA"
-		}
-		mib := float64(dato.Leidos) / (1 << 20)
-		a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{
-			Nivel: nivel, Seccion: "MEMORIA", Cliente: c.Cliente, Tipo: "Memoria del juego",
-			Titulo: fmt.Sprintf("Texto asociado a %s en la memoria del juego (PID %d)", c.Cliente, dato.PID),
-			Que:    fmt.Sprintf("Coincidencias con %s en el proceso %d, comprobadas durante la SS.", c.Cliente, dato.PID),
-			Limite: "Una o varias coincidencias de texto no prueban que el cliente se haya usado.",
-			Prueba: []string{fmt.Sprintf("MEMORIA PID %d · %d de %d indicadores de texto · %.1f MiB leídos", dato.PID, c.Cantidad, c.Total, mib)},
-		})
+		a.agregarMemoria(c, "MEMORIA", dato.PID, true, "durante la SS")
 	}
 }

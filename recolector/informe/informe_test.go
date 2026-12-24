@@ -87,7 +87,7 @@ func TestInyectado(t *testing.T) {
 		t.Fatalf("veredicto %q, ALTA %q, MEDIA %q", r.Veredicto, altas, niveles(r, "MEDIA"))
 	}
 	todo := strings.Join(append(altas, niveles(r, "MEDIA")...), "\n")
-	for _, x := range []string{`EJEMPLO.JAR`, "5 min antes de la SS", "21566431-796ED094.DLL", "a los 3 s"} {
+	for _, x := range []string{`EJEMPLO.JAR`, "5 min 10 s antes de la SS", "21566431-796ED094.DLL", "a los 3 s"} {
 		if !strings.Contains(todo, x) {
 			t.Errorf("falta %q en %q", x, todo)
 		}
@@ -114,7 +114,7 @@ func TestInyectado(t *testing.T) {
 func TestFirmas(t *testing.T) {
 	f := &Firmas{Clientes: []Cliente{{Nombre: "ClienteA", Memoria: []string{"host: CLIENTE.example"}}}}
 	r, _ := Analizar(caso(true, nil, nil), f)
-	if r.Cliente != "ClienteA" || r.Veredicto != "HALLAZGOS" || len(niveles(r, "ALTA")) != 2 {
+	if r.Cliente != "ClienteA" || r.Veredicto != "HALLAZGOS" || len(niveles(r, "ALTA")) != 1 || len(niveles(r, "MEDIA")) != 2 {
 		t.Fatalf("%q %q", r.TituloVeredicto(), niveles(r, "ALTA"))
 	}
 	if strings.Contains(strings.ToLower(Texto(r)), "cliente.example") {
@@ -145,12 +145,12 @@ func TestFirmasDisco(t *testing.T) {
 	}
 	cuenta := map[string]int{}
 	for _, h := range r.Hallazgos {
-		if h.Nivel == "ALTA" {
+		if h.Nivel == "MEDIA" && h.Tipo == "En disco" {
 			cuenta[h.Cliente]++
 		}
 	}
-	if cuenta["ClienteB"] != 1 || cuenta["ClienteC"] != 1 || len(r.Hallazgos) != 3 || r.Hallazgos[2].Tipo != "Carpeta en disco" || r.Hallazgos[2].Nivel != "MEDIA" {
-		t.Fatalf("ALTA por cliente %v, hallazgos %+v", cuenta, r.Hallazgos)
+	if cuenta["ClienteB"] != 1 || cuenta["ClienteC"] != 1 || len(r.Hallazgos) != 3 || r.Hallazgos[0].Tipo != "Carpeta en disco" || r.Hallazgos[0].Nivel != "MEDIA" {
+		t.Fatalf("archivos por cliente %v, hallazgos %+v", cuenta, r.Hallazgos)
 	}
 }
 
@@ -280,6 +280,8 @@ func TestClics(t *testing.T) {
 			t.Fatalf("alto %d: el clic no abrió el hallazgo", alto)
 		}
 		if alto == 40 {
+			p.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			pulsar("posible cargador", tea.MouseButtonLeft)
 			pulsar("mismo nombre en", tea.MouseButtonLeft)
 			if copiado != `C:\Users\Jugador\Downloads\tools\cargador.exe` {
 				t.Errorf("copia con otro nombre: %q", copiado)
@@ -293,8 +295,13 @@ func TestClics(t *testing.T) {
 			t.Errorf("alto %d: copiado %q, abierto %q, se esperaba %q", alto, copiado, abierto, ruta)
 		}
 		pulsar("COPIAR INFORME", tea.MouseButtonLeft)
-		if !strings.Contains(copiado, ruta) || !strings.Contains(copiado, "REGISTRO TÉCNICO\nmods: modx\n{") {
+		if !strings.Contains(copiado, ruta) || !strings.Contains(copiado, "REGISTRO TÉCNICO · resumen sin inventario de JAR\nOtros mods de JAR principales (sin los identificados por firmas): modx\n{") {
 			t.Errorf("alto %d: informe incompleto\n%s", alto, copiado)
+		}
+		var resumen registroSalida
+		linea := copiado[strings.LastIndex(copiado, "\n{")+1:]
+		if json.Unmarshal([]byte(linea), &resumen) != nil || !resumen.Cobertura.Truncado || resumen.Cobertura.Omitidos.Jars != 1 {
+			t.Fatal("la copia no declara el inventario omitido")
 		}
 		if alto == 40 {
 			pulsar("línea de tiempo", tea.MouseButtonLeft)
@@ -365,7 +372,7 @@ func TestCargador(t *testing.T) {
 			n++
 		}
 	}
-	if n != 1 || len(niveles(r, "MEDIA")) != 4 {
+	if n != 0 || len(niveles(r, "MEDIA")) != 5 {
 		t.Fatalf("ALTA de ClienteX %d, MEDIA %q", n, niveles(r, "MEDIA"))
 	}
 	ar := r.archivo(`E:\CARGADOR.EXE`)

@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"mcss/recolector/jarinfo"
+	"mcss/recolector/minecraftlogs"
 )
 
 type JarEncontrado struct {
@@ -25,15 +27,14 @@ const origenBiblioteca = "biblioteca"
 
 // anotarMods registra los ID de un JAR y de sus JAR internos.
 func anotarMods(info *jarinfo.Info) {
+	perfil := minecraftlogs.PerfilJar(info.Ruta, runtime.GOOS)
 	listas := [][]jarinfo.Mod{info.Mods}
 	for _, i := range info.Internos {
 		listas = append(listas, i.Mods)
 	}
 	for _, l := range listas {
 		for _, m := range l {
-			if m.ID != "" {
-				modsPresentes[strings.ToLower(m.ID)] = true
-			}
+			modsPresentes.Anotar(perfil, m.ID, m.Version)
 		}
 	}
 }

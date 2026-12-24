@@ -62,7 +62,15 @@ func finalizar(s *Seccion) {
 	if procesos, ok := s.Datos.([]*ProcesoJava); ok {
 		firmas := informe.FirmasIncluidas()
 		for _, j := range procesos {
-			j.Coincidencias = firmas.CompararMemoria(j.Textos)
+			j.Coincidencias, j.Comparados = firmas.CompararMemoria(j.Textos)
+			switch {
+			case j.Comparados > 0:
+				j.Clientes = len(firmas.Clientes)
+				s.add("", "PID %d · memoria · clientes comparados: %d de %d · con coincidencias: %d", j.PID, j.Comparados, j.Clientes, len(j.Coincidencias))
+			case j.BytesLeidos > 0:
+				s.Estado = "parcial"
+				s.add("NC", "PID %d · sin textos o indicadores disponibles para comparar la memoria", j.PID)
+			}
 			j.Textos = nil
 			j.LineaComandos = ""
 		}

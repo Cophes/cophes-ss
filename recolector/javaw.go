@@ -64,11 +64,15 @@ type ProcesoJava struct {
 	TextosGzip           int                    `json:"textos_bytes_gzip"`
 	JarsAusentes         []JarAusente           `json:"jars_ausentes"`
 	Textos               []string               `json:"-"`
+	Comparados           int                    `json:"clientes_comparados,omitempty"`
+	Clientes             int                    `json:"clientes_lista,omitempty"`
 	Coincidencias        []informe.Coincidencia `json:"coincidencias_memoria"`
 }
 
 // javaw: linea de comandos, DLL cargadas con su firma y textos de memoria de clientes confirmados.
 func javaw(s *Seccion) error {
+	carpetasMinecraftActivas = nil
+	carpetasMinecraftSinRuta = 0
 	procesos, err := procesosJavaInfo()
 	if err != nil {
 		return err
@@ -150,7 +154,9 @@ func javaw(s *Seccion) error {
 		pid := detectado.PID
 		p := &ProcesoJava{PID: pid, Minecraft: true, Ruta: detectado.Ruta, Inicio: detectado.Inicio,
 			LineaComandos: detectado.LineaComandos}
-		if dir := minecraftid.DirJuego(p.LineaComandos); filepath.IsAbs(dir) {
+		dir := minecraftid.DirJuego(p.LineaComandos)
+		registrarCarpetaMinecraft(dir)
+		if filepath.IsAbs(dir) {
 			p.Perfil = filepath.Clean(dir)
 		}
 		if !p.Inicio.IsZero() && (inicioJava.IsZero() || p.Inicio.Before(inicioJava)) {
@@ -210,7 +216,11 @@ func javaw(s *Seccion) error {
 				p.DLLPrefetchNoCargada = append(p.DLLPrefetchNoCargada, d)
 			}
 		}
-		leerMemoria(h, p, secretos)
+		incompletos, interrumpida := leerMemoria(h, p, secretos)
+		if interrumpida {
+			s.Estado = "parcial"
+			s.add("NC", "Minecraft PID %d · se interrumpió la consulta de regiones de memoria", pid)
+		}
 		if p.LecturaLimitada {
 			s.Estado = "parcial"
 			s.add("NC", "Minecraft PID %d · límite de lectura de memoria alcanzado", pid)
@@ -218,6 +228,9 @@ func javaw(s *Seccion) error {
 		if p.BytesLeidos == 0 {
 			s.Estado = "parcial"
 			s.add("NC", "Minecraft PID %d · no se pudo leer la memoria", pid)
+		} else if incompletos > 0 {
+			s.Estado = "parcial"
+			s.add("NC", "Minecraft PID %d · bloques de memoria sin leer por completo: %d", pid, incompletos)
 		}
 		p.JarsAusentes = jarsAusentes(p)
 		var errHilos error
@@ -521,13 +534,17 @@ func guardable(t string, secretos []string) bool {
 }
 
 // leerMemoria extrae textos ASCII y UTF-16 sin duplicados.
-func leerMemoria(h windows.Handle, p *ProcesoJava, secretos []string) {
+func leerMemoria(h windows.Handle, p *ProcesoJava, secretos []string) (incompletos int, interrumpida bool) {
 	t := time.Now()
 	unicos := map[string]struct{}{}
 	buf := make([]byte, bloque)
 	var mbi windows.MemoryBasicInformation
 recorrido:
-	for dir := uintptr(0); windows.VirtualQueryEx(h, dir, &mbi, unsafe.Sizeof(mbi)) == nil; {
+	for dir := uintptr(0); ; {
+		if err := windows.VirtualQueryEx(h, dir, &mbi, unsafe.Sizeof(mbi)); err != nil {
+			interrumpida = !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+			break
+		}
 		if mbi.State == windows.MEM_COMMIT && (mbi.Type == memPrivada || mbi.Type == memMapeada) && mbi.Protect&(windows.PAGE_NOACCESS|windows.PAGE_GUARD) == 0 {
 			if mbi.Type == memPrivada && mbi.Protect&paginasEjecutables != 0 {
 				p.ZonasEjecutables++
@@ -541,7 +558,11 @@ recorrido:
 				}
 				tam := min(bloque, mbi.RegionSize-o)
 				var leidos uintptr
-				if windows.ReadProcessMemory(h, mbi.BaseAddress+o, &buf[0], tam, &leidos) != nil && leidos == 0 {
+				err := windows.ReadProcessMemory(h, mbi.BaseAddress+o, &buf[0], tam, &leidos)
+				if err != nil || leidos < tam {
+					incompletos++
+				}
+				if leidos == 0 {
 					continue
 				}
 				p.BytesLeidos += uint64(leidos)
@@ -553,6 +574,7 @@ recorrido:
 		}
 		sig := mbi.BaseAddress + mbi.RegionSize
 		if sig <= dir {
+			interrumpida = true
 			break
 		}
 		dir = sig
@@ -577,6 +599,7 @@ recorrido:
 	}
 	p.TextosGzip = tamGzip(p.Textos)
 	p.LecturaMs = time.Since(t).Milliseconds()
+	return incompletos, interrumpida
 }
 
 func imprimible(c byte) bool { return c >= 0x20 && c < 0x7F }

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mcss/recolector/minecraftlogs"
 )
 
 // Hallazgo es una linea de la lista principal y su detalle. Nivel: "ALTA" o "MEDIA".
@@ -53,7 +55,7 @@ type Resultado struct {
 	Juego                                string
 	Veredicto                            string
 	Cliente                              string
-	memoriaCobertura                     string
+	memoriaCobertura, memoriaClientes    string
 	Hallazgos                            []Hallazgo
 	Linea                                []Evento
 	Archivos                             []Archivo
@@ -75,15 +77,16 @@ type Archivo struct {
 
 // Cliente: indicadores de un cheat.
 type Cliente struct {
-	Nombre    string   `json:"nombre"`
-	SHA256    []string `json:"sha256,omitempty"`
-	Memoria   []string `json:"memoria"`   // textos en la memoria de javaw
-	DNS       []string `json:"dns"`       // dominios (tambien subdominios)
-	Mods      []string `json:"mods"`      // id del mod en los logs del juego
-	Carpetas  []string `json:"carpetas"`  // carpetas propias, en la del juego o en AppData
-	Paquetes  []string `json:"paquetes"`  // prefijos de paquetes de clases, con barras
-	Firmantes []string `json:"firmantes"` // quien firma su cargador
-	Canales   []string `json:"canales"`   // inicio del nombre de sus named pipes
+	Nombre        string   `json:"nombre"`
+	SHA256        []string `json:"sha256,omitempty"`
+	MemoriaPrevia string   `json:"memoria_previa,omitempty"`
+	Memoria       []string `json:"memoria"`   // textos en la memoria de javaw
+	DNS           []string `json:"dns"`       // dominios (tambien subdominios)
+	Mods          []string `json:"mods"`      // id del mod en los logs del juego
+	Carpetas      []string `json:"carpetas"`  // carpetas propias, en la del juego o en AppData
+	Paquetes      []string `json:"paquetes"`  // prefijos de paquetes de clases, con barras
+	Firmantes     []string `json:"firmantes"` // quien firma su cargador
+	Canales       []string `json:"canales"`   // inicio del nombre de sus named pipes
 }
 
 func (cl Cliente) coincideSHA256(sha string) bool {
@@ -178,6 +181,10 @@ type procesoJava struct {
 	Ruta      string    `json:"ruta"`
 	Inicio    time.Time `json:"inicio"`
 	Perfil    *string   `json:"perfil"` // nil si el informe no lo registró
+	Handles   []struct {
+		procesoAbierto
+		Acceso string `json:"acceso"`
+	} `json:"handles_con_escritura"`
 }
 
 type archivoPF struct {
@@ -238,11 +245,17 @@ type datosUbicaciones struct {
 	} `json:"carpetas"`
 }
 
+type clienteEnArranque struct {
+	pid     uint32
+	cliente string
+}
+
 type analisis struct {
-	c      crudo
-	r      *Resultado
-	juego  procesoJava // el javaw del juego; PID 0 si Minecraft no esta abierto
-	extras []Evento    // filas de la linea de tiempo que no son hallazgos
+	arranques map[clienteEnArranque]string
+	c         crudo
+	r         *Resultado
+	juego     procesoJava // el javaw del juego; PID 0 si Minecraft no esta abierto
+	extras    []Evento    // filas de la linea de tiempo que no son hallazgos
 
 	pf        datosPrefetch
 	vol       map[string]string
@@ -255,7 +268,6 @@ type analisis struct {
 	juegos    map[uint32]bool
 	sesiones  []procesoJava
 	lectura   time.Time // cuándo terminó la lectura de los registros del juego
-	recientes int       // latest.log modificados desde que se abrió el juego
 }
 
 // Analizar arma el resultado. f puede ser nil.
@@ -279,14 +291,14 @@ func Analizar(datos []byte, f *Firmas) (*Resultado, error) {
 	a.cargar()
 	a.inventario()
 	a.minecraft()
+	if f != nil && !f.ejemplo {
+		a.firmas(f)
+	}
 	if a.c.Plataforma == "windows" {
 		a.memoria(f)
 		a.javaSuelto()
 	} else {
 		a.memoriaLinux()
-	}
-	if f != nil && !f.ejemplo {
-		a.firmas(f)
 	}
 	a.enRaiz()
 	a.cerrar()
@@ -321,6 +333,12 @@ func (a *analisis) datos(prefijo string, v any) bool {
 	for _, s := range a.c.Secciones {
 		if strings.HasPrefix(s.Nombre, prefijo) && len(s.Datos) > 0 && string(s.Datos) != "null" {
 			if json.Unmarshal(s.Datos, v) != nil {
+				for i, b := range a.r.Datos {
+					if b.Seccion == s.Nombre && b.Estado == "ok" {
+						a.r.Datos[i].Estado = "parcial"
+					}
+				}
+				a.r.Revisado = slices.DeleteFunc(a.r.Revisado, func(nombre string) bool { return nombre == s.Nombre })
 				a.aviso(s.Nombre + ": datos incompatibles")
 				return false
 			}
@@ -341,6 +359,10 @@ func (a *analisis) secciones() {
 	for _, s := range a.c.Secciones {
 		b := Bloque{Seccion: s.Nombre, Estado: s.Estado, Ms: s.Ms}
 		alerta, nc := false, false
+		if (s.Nombre == "JARS" || s.Nombre == "JUEGO") && s.Estado == "ok" && (len(s.Datos) == 0 || string(s.Datos) == "null") {
+			nc = true
+			a.aviso(s.Nombre + ": sin datos de inventario")
+		}
 		for _, h := range s.Hallazgos {
 			switch {
 			case h.Nivel != "" && h.Nivel != "ok" && noComprobado(h):
@@ -576,11 +598,11 @@ func (a *analisis) javaSuelto() {
 			case sesion && !reInstalador.MatchString(base(jar)):
 				h.Nivel = "MEDIA"
 				h.Hora = durante
-				h.Titulo = fmt.Sprintf("%s figura en Prefetch de Java · Java se ejecutó con el juego abierto (%s)", base(jar), antesDe(durante, a.c.Inicio))
+				h.Titulo = fmt.Sprintf("%s figura en Prefetch de Java · Java se ejecutó con el juego abierto (%s)", base(jar), AntesDe(durante, a.c.Inicio))
 				h.Que = fmt.Sprintf("%s se ejecutó a las %s con el juego abierto. Su registro menciona un JAR %s.", quien, hora(durante), donde)
 			case !ult.IsZero() && !ult.After(a.c.Inicio) && a.c.Inicio.Sub(ult) < 24*time.Hour:
 				h.Nivel = "MEDIA"
-				h.Titulo = fmt.Sprintf("%s figura en Prefetch de Java (%s)", base(jar), antesDe(ult, a.c.Inicio))
+				h.Titulo = fmt.Sprintf("%s figura en Prefetch de Java (%s)", base(jar), AntesDe(ult, a.c.Inicio))
 				h.Que = fmt.Sprintf("%s tiene un JAR %s en su registro de arranque.", quien, donde)
 			default:
 				a.extras = append(a.extras, Evento{Hora: ult, Texto: fmt.Sprintf("Último inicio de Java · Prefetch menciona %s", jar)})
@@ -634,6 +656,7 @@ func nombreExe(exe, programa string) string {
 
 // firmas: indicadores de cada cliente.
 func (a *analisis) firmas(f *Firmas) {
+	a.arranques = make(map[clienteEnArranque]string)
 	var dns []struct {
 		Nombre string `json:"nombre"`
 	}
@@ -646,21 +669,17 @@ func (a *analisis) firmas(f *Firmas) {
 		} `json:"entradas"`
 		Logs []struct {
 			Archivo    string    `json:"archivo"`
+			HoraLista  string    `json:"hora_lista"`
+			Estado     string    `json:"estado"`
 			Modificado time.Time `json:"modificado"`
 			Mods       []mod     `json:"mods"`
 		} `json:"logs"`
-		Latest time.Time `json:"latest_log"`
 	}
 	a.datos("JUEGO", &juegos)
 	a.lectura = a.c.Inicio
 	for _, s := range a.c.Secciones {
 		if s.Nombre == "JUEGO" && s.Fin.After(a.lectura) {
 			a.lectura = s.Fin
-		}
-	}
-	for _, j := range juegos {
-		if !a.juego.Inicio.IsZero() && !j.Latest.Before(a.juego.Inicio) && !j.Latest.After(a.lectura) {
-			a.recientes++
 		}
 	}
 	for _, cl := range f.Clientes {
@@ -691,11 +710,25 @@ func (a *analisis) firmas(f *Firmas) {
 						if base(ruta) == ruta && j.Ruta != "" {
 							ruta = a.unir(j.Ruta, "logs", ruta)
 						}
-						g := &grupos[a.claseRegistro(ruta, l.Modificado)]
+						perfilValido := minecraftlogs.PerfilLog(j.Ruta, ruta, a.c.Plataforma) != ""
+						clase, fecha, pid := a.claseRegistro(ruta, l.Modificado, l.HoraLista, l.Estado == "parcial" || !perfilValido)
+						prueba := fmt.Sprintf("%s · %s %s · modificado %s", base(ruta), m.ID, m.Version, horaDia(l.Modificado, a.c.Inicio))
+						if pid != 0 {
+							a.arranques[clienteEnArranque{pid, cl.Nombre}] = fmt.Sprintf("El cliente también figura en la lista de arranque de las %s del PID %d.", l.HoraLista, pid)
+							a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{
+								Nivel: "ALTA", Seccion: "JUEGO", Tipo: "Registro del juego", Cliente: cl.Nombre, Hora: fecha,
+								Titulo: fmt.Sprintf("%s %s · lista de arranque de Minecraft · PID %d · %s", cl.Nombre, m.Version, pid, l.HoraLista),
+								Que:    fmt.Sprintf("El ID %s figura en latest.log. La carpeta y la hora coinciden con el arranque del PID %d.", id, pid),
+								Limite: "La lista no confirma que el mod terminara de cargar ni que se usara en el servidor.",
+								Rutas:  []string{ruta}, Prueba: []string{prueba},
+							})
+							break
+						}
+						g := &grupos[clase]
 						g.rutas = append(g.rutas, ruta)
-						g.pruebas = append(g.pruebas, fmt.Sprintf("%s · %s %s · modificado %s", base(ruta), m.ID, m.Version, horaDia(l.Modificado, a.c.Inicio)))
-						if l.Modificado.After(g.ultimo) {
-							g.ultimo = l.Modificado
+						g.pruebas = append(g.pruebas, prueba)
+						if fecha.After(g.ultimo) {
+							g.ultimo = fecha
 						}
 						break
 					}
@@ -712,7 +745,7 @@ func (a *analisis) firmas(f *Firmas) {
 				for _, c := range cl.Carpetas {
 					if e.Carpeta && c != "" && strings.EqualFold(e.Nombre, c) {
 						a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "MEDIA", Seccion: "JUEGO", Cliente: cl.Nombre, Tipo: "Carpeta en disco", Limite: "El nombre de una carpeta no demuestra ejecución.", Rutas: []string{a.unir(j.Ruta, e.Nombre)},
-							Titulo: fmt.Sprintf("Carpeta %s asociada a %s en %s", e.Nombre, cl.Nombre, j.Ruta),
+							Titulo: fmt.Sprintf("%s · solo el nombre de la carpeta %s", cl.Nombre, e.Nombre),
 							Que:    fmt.Sprintf("La carpeta del juego tiene una carpeta %s, cuyo nombre coincide con %s.", e.Nombre, cl.Nombre),
 							Prueba: []string{"JUEGO: " + a.unir(j.Ruta, e.Nombre)}})
 					}
@@ -720,11 +753,18 @@ func (a *analisis) firmas(f *Firmas) {
 			}
 		}
 		for _, jar := range a.ordenJars {
-			prueba := cl.coincidencias(jar)
+			prueba, principal := cl.coincidencias(jar)
+			if len(prueba) == 0 {
+				continue
+			}
+			perfil := minecraftlogs.PerfilJar(jar.Ruta, a.c.Plataforma)
 			for _, m := range jar.Mods {
-				if m.ID != "" && slices.ContainsFunc(cl.Mods, func(id string) bool { return strings.EqualFold(id, m.ID) }) {
+				if perfil != "" && !jar.Borrado && m.ID != "" && slices.ContainsFunc(cl.Mods, func(id string) bool { return strings.EqualFold(id, m.ID) }) {
 					for _, j := range juegos {
 						for _, l := range j.Logs {
+							if minecraftlogs.PerfilLog(j.Ruta, l.Archivo, a.c.Plataforma) != perfil {
+								continue
+							}
 							if slices.ContainsFunc(l.Mods, func(otro mod) bool {
 								return strings.EqualFold(m.ID, otro.ID) && m.Version != "" && m.Version == otro.Version
 							}) {
@@ -735,17 +775,25 @@ func (a *analisis) firmas(f *Firmas) {
 					}
 				}
 			}
-			if len(prueba) == 0 {
-				continue
-			}
 			tipo, limite := jar.uso()
-			nivel := "ALTA"
-			titulo := fmt.Sprintf("%s · contenido asociado a %s", base(jar.Ruta), cl.Nombre)
+			nivel := "MEDIA"
+			if principal && (jar.Abierto || jar.Borrado) {
+				nivel = "ALTA"
+			}
+			titulo := fmt.Sprintf("%s · %s · %s", cl.Nombre, tipo, base(jar.Ruta))
 			que := fmt.Sprintf("El contenido de %s coincide con indicadores de %s.", base(jar.Ruta), cl.Nombre)
-			if jar.deshabilitadoSoloEnDisco() {
-				nivel = "MEDIA"
+			if !principal {
+				prueba = append(prueba, "Contenedor · "+tipo)
+				tipo = "JAR interno"
+				titulo = fmt.Sprintf("%s · JAR interno en %s · carga sin confirmar", cl.Nombre, base(jar.Ruta))
+				que = fmt.Sprintf("La coincidencia con %s está en un JAR interno de %s.", cl.Nombre, base(jar.Ruta))
+				limite = "Encontrar el componente dentro del archivo no demuestra que Minecraft lo cargara."
+			} else if jar.deshabilitadoSoloEnDisco() {
 				titulo = fmt.Sprintf("%s · deshabilitado por extensión, solo en disco · contenido asociado a %s", base(jar.Ruta), cl.Nombre)
 				que = fmt.Sprintf("El archivo %s está deshabilitado por su extensión .jar.disabled y solo consta en disco. Su contenido coincide con indicadores de %s.", base(jar.Ruta), cl.Nombre)
+			} else if jar.Origen == "perfil" && !jar.Abierto && !jar.Borrado {
+				titulo = fmt.Sprintf("%s · solo en disco, revisión del perfil · %s", cl.Nombre, base(jar.Ruta))
+				limite = "La revisión adicional del perfil encontró este archivo. No se comprobó que Minecraft lo abriera."
 			}
 			a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: nivel, Seccion: "JARS", Tipo: tipo, Limite: limite, Cliente: cl.Nombre, Rutas: []string{jar.Ruta}, jar: &jar,
 				Titulo: titulo,
@@ -763,9 +811,6 @@ func (a *analisis) cerrar() {
 		h := &r.Hallazgos[i]
 		a.contexto(h)
 		h.Hora = h.Hora.In(loc)
-		if h.Tipo == "Ejecución anterior al juego" {
-			h.Nivel = "MEDIA"
-		}
 	}
 	a.cambios()
 	for i := range a.extras {
@@ -804,7 +849,7 @@ func (a *analisis) cerrar() {
 			anterior = anterior && (h.Tipo == "Registro anterior al juego" || h.Tipo == "Ejecución anterior al juego")
 			enDisco := h.Tipo == "En disco" || h.Tipo == "Carpeta en disco"
 			disco = disco && enDisco
-			soloRastros = soloRastros && (enDisco || h.Tipo == "Ejecución anterior al juego" || (h.esRegistroJuego() && h.Tipo != "Registro del juego"))
+			soloRastros = soloRastros && (enDisco || h.Tipo == "JAR interno" || h.Tipo == "Caché DNS" || h.Tipo == "Ejecución anterior al juego" || (h.esRegistroJuego() && h.Tipo != "Registro del juego"))
 		}
 		switch {
 		case anterior:
@@ -846,20 +891,20 @@ func horaDia(t, ss time.Time) string {
 	return hora(t)
 }
 
-// antesDe: "5 min antes de la SS".
-func antesDe(t, ss time.Time) string {
+// AntesDe sitúa una hora respecto al inicio de la SS.
+func AntesDe(t, ss time.Time) string {
 	d := ss.Sub(t)
 	switch {
 	case t.IsZero():
 		return "hora desconocida"
 	case d < 0:
 		return "después del inicio de la SS"
-	case d < time.Minute:
-		return "segundos antes de la SS"
+	case d < time.Second:
+		return "al inicio de la SS"
 	case d < time.Hour:
-		return fmt.Sprintf("%d min antes de la SS", int(d.Minutes()))
+		return dur(d) + " antes de la SS"
 	case d < 48*time.Hour:
-		return fmt.Sprintf("%d h antes de la SS", int(d.Hours()))
+		return fmt.Sprintf("%d h %d min antes de la SS", int(d.Hours()), int(d.Minutes())%60)
 	}
 	return fmt.Sprintf("%d días antes de la SS", int(d.Hours()/24))
 }
@@ -925,8 +970,8 @@ func (a *analisis) cargadores(cl Cliente) {
 	}
 	vistos := map[string]bool{}
 	nuevo := func(h Hallazgo) {
-		h.Nivel, h.Cliente = "ALTA", cl.Nombre
-		if h.Seccion == "UBICACIONES" || h.Seccion == "CANALES" {
+		h.Cliente = cl.Nombre
+		if h.Nivel == "" {
 			h.Nivel = "MEDIA"
 		}
 		a.r.Hallazgos = append(a.r.Hallazgos, h)
@@ -962,7 +1007,7 @@ func (a *analisis) cargadores(cl Cliente) {
 			tipo = "Ejecución anterior al juego"
 		}
 		nuevo(Hallazgo{Seccion: "PREFETCH", Tipo: tipo, Limite: "La coincidencia se basa en la ruta o el certificado actual. No acredita que el programa modificara Minecraft.", Hora: p.Ultimas[0], Rutas: []string{ruta},
-			Titulo: fmt.Sprintf("%s · posible cargador de %s · %s, última ejecución %s", base(ruta), cl.Nombre, vecesN(p.Ejecuciones), antesDe(p.Ultimas[0], a.c.Inicio)),
+			Titulo: fmt.Sprintf("%s · posible cargador de %s · %s, última ejecución %s", base(ruta), cl.Nombre, vecesN(p.Ejecuciones), AntesDe(p.Ultimas[0], a.c.Inicio)),
 			Que:    fmt.Sprintf("%s se ejecutó %s. Últimas veces: %s.%s", ruta, vecesN(p.Ejecuciones), strings.Join(horas, ", "), sigue(p.Existe)),
 			Prueba: append([]string{"Prefetch " + p.Archivo}, prueba...)})
 		for _, t := range p.Ultimas[1:] {
@@ -970,40 +1015,38 @@ func (a *analisis) cargadores(cl Cliente) {
 		}
 	}
 
-	var javas []struct {
-		PID     uint32 `json:"pid"`
-		Handles []struct {
-			PID    uint32 `json:"pid"`
-			Acceso string `json:"acceso"`
-		} `json:"handles_con_escritura"`
-	}
-	a.datos("JAVAW", &javas)
-	type permiso struct {
-		pid  uint32
-		tipo string
-	}
-	acceso := map[uint32]permiso{}
-	for _, j := range javas {
-		if !a.juegos[j.PID] {
+	vinculados := map[uint32]string{}
+	for _, j := range a.sesiones {
+		if j.Minecraft == nil || !*j.Minecraft {
 			continue
 		}
 		for _, h := range j.Handles {
-			acceso[h.PID] = permiso{j.PID, PermisoJava(h.Acceso)}
+			if h.PID == 0 || h.PID == j.PID || h.Ruta == "" || !firma(h.Firmante) {
+				continue
+			}
+			nivel, estado := "MEDIA", "firma sin validar"
+			if h.Firmado != nil && *h.Firmado {
+				estado = "firma validada sin comprobar revocación"
+				if mascara, err := strconv.ParseUint(h.Acceso, 0, 32); err == nil && mascara&0x22 != 0 {
+					nivel = "ALTA"
+				}
+			}
+			vinculados[h.PID] = a.clave(h.Ruta)
+			nuevo(Hallazgo{Nivel: nivel, Seccion: "JAVAW", Tipo: "Acceso al juego", Rutas: []string{h.Ruta},
+				Titulo: fmt.Sprintf("%s (PID %d) · posible cargador de %s con acceso a Minecraft (PID %d)", base(h.Ruta), h.PID, cl.Nombre, j.PID),
+				Que:    fmt.Sprintf("El proceso %s (PID %d).", PermisoJava(h.Acceso), j.PID),
+				Limite: "Se observó el permiso de acceso. No se comprobó que el programa lo usara.",
+				Prueba: []string{"JAVAW · certificado a nombre de " + h.Firmante + " · " + estado}})
 		}
 	}
 	for _, p := range a.procs {
-		if !firma(p.Firmante) {
+		if !firma(p.Firmante) || (p.Ruta != "" && vinculados[p.PID] == a.clave(p.Ruta)) {
 			continue
 		}
-		h := Hallazgo{Seccion: "PROCESOS", Hora: p.Inicio, Rutas: []string{p.Ruta},
+		nuevo(Hallazgo{Seccion: "PROCESOS", Hora: p.Inicio, Rutas: []string{p.Ruta},
 			Titulo: fmt.Sprintf("%s abierto (PID %d) · certificado asociado a %s", base(p.Ruta), p.PID, cl.Nombre),
 			Que:    fmt.Sprintf("%s (PID %d) está abierto desde las %s.", p.Ruta, p.PID, hora(p.Inicio)),
-			Prueba: []string{"Certificado a nombre de " + p.Firmante}}
-		if j, ok := acceso[p.PID]; ok {
-			h.Titulo += ", con acceso al proceso de Minecraft"
-			h.Que += fmt.Sprintf(" El proceso %s (PID %d).", j.tipo, j.pid)
-		}
-		nuevo(h)
+			Prueba: []string{"Certificado a nombre de " + p.Firmante}})
 	}
 
 	for _, x := range a.ubic.Archivos {
@@ -1021,7 +1064,7 @@ func (a *analisis) cargadores(cl Cliente) {
 		for _, n := range cl.Carpetas {
 			if strings.EqualFold(base(c.Ruta), n) {
 				nuevo(Hallazgo{Seccion: "UBICACIONES", Hora: c.Modificada, Rutas: []string{c.Ruta},
-					Titulo: fmt.Sprintf("Carpeta asociada a %s: %s (último cambio %s)", cl.Nombre, c.Ruta, antesDe(c.Modificada, a.c.Inicio)),
+					Titulo: fmt.Sprintf("Carpeta asociada a %s: %s (último cambio %s)", cl.Nombre, c.Ruta, AntesDe(c.Modificada, a.c.Inicio)),
 					Que:    fmt.Sprintf("%s existe: creada %s, último cambio %s.", c.Ruta, horaDia(c.Creada, a.c.Inicio), horaDia(c.Modificada, a.c.Inicio)),
 					Prueba: []string{"carpetas de programas en AppData y en el perfil"}})
 			}
@@ -1073,7 +1116,7 @@ func (a *analisis) enRaiz() {
 			continue
 		}
 		a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "MEDIA", Seccion: "PREFETCH", Tipo: "Ejecución", Hora: durante, Rutas: []string{ruta},
-			Titulo: fmt.Sprintf("%s ejecutado desde la raíz de %s con Minecraft abierto (%s)", base(ruta), d, antesDe(durante, a.c.Inicio)),
+			Titulo: fmt.Sprintf("%s ejecutado desde la raíz de %s con Minecraft abierto (%s)", base(ruta), d, AntesDe(durante, a.c.Inicio)),
 			Que:    fmt.Sprintf("Prefetch registra %s en total y un inicio a las %s con el juego abierto.%s", vecesN(p.Ejecuciones), hora(durante), sigue(p.Existe)),
 			Limite: "La ubicación y la hora no demuestran interacción con el juego.",
 			Prueba: []string{"Prefetch " + p.Archivo}})

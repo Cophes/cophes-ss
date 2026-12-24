@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"mcss/recolector/jarinfo"
+	"mcss/recolector/minecraftlogs"
 )
 
 type raizJar struct {
@@ -78,7 +79,7 @@ func jars(s *Seccion) error {
 		maxCandidato  = 64 << 20
 		maxBytes      = 1 << 30
 	)
-	modsPresentes = make(map[string]bool)
+	modsPresentes = make(minecraftlogs.Indice)
 	saltar := map[string]bool{
 		"libraries": true, "assets": true, "versions": true, "saves": true,
 		"screenshots": true, "logs": true, "crash-reports": true, "natives": true,
@@ -87,158 +88,178 @@ func jars(s *Seccion) error {
 	}
 
 	var (
-		hallados    []JarEncontrado
+		hallados    = []JarEncontrado{}
 		motivos     []string
-		raices      int
+		revisadas   int
 		analizados  int
 		errores     int
 		bytesLeidos int64
 		tope        bool
 	)
+	rutasVistas := make(map[string]bool)
 	homes := perfiles()
 	if len(homes) == 0 {
 		s.Estado = "parcial"
 		s.add("NC", "Sin perfil local disponible para revisar JAR")
 	}
+	var raices []raizJar
+	for _, dir := range perfilesMinecraftRevisables(s, "mods del juego") {
+		raices = append(raices, raizJar{"minecraft", filepath.Join(dir, "mods"), 2})
+	}
 	for _, p := range homes {
-		for _, r := range raicesJars(p) {
-			if tope {
-				break
+		raices = append(raices, raicesJars(p)...)
+	}
+	for _, r := range raices {
+		if tope {
+			break
+		}
+		modsActivos := strings.EqualFold(filepath.Base(r.ruta), "mods")
+		root, err := abrirPerfil(r.ruta)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				if modsActivos {
+					s.Estado = "parcial"
+					s.add("NC", "Minecraft · mods sin revisar · la carpeta %s", motivoRutaMinecraft(err))
+				} else {
+					errores++
+				}
 			}
-			root, err := abrirPerfil(r.ruta)
+			continue
+		}
+		revisadas++
+		visitados := 0
+		_ = filepath.WalkDir(r.ruta, func(ruta string, d fs.DirEntry, err error) error {
 			if err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
-					errores++
-				}
-				continue
+				errores++
+				return nil
 			}
-			raices++
-			visitados := 0
-			_ = filepath.WalkDir(r.ruta, func(ruta string, d fs.DirEntry, err error) error {
-				if err != nil {
+			if ruta == r.ruta {
+				return nil
+			}
+			if omitirEntrada(d) {
+				if modsActivos {
 					errores++
-					return nil
-				}
-				if ruta == r.ruta {
-					return nil
-				}
-				if omitirEntrada(d) {
-					if d.IsDir() {
-						return fs.SkipDir
-					}
-					return nil
 				}
 				if d.IsDir() {
-					if saltar[strings.ToLower(d.Name())] {
-						return fs.SkipDir
-					}
-					rel, err := filepath.Rel(r.ruta, ruta)
-					if err != nil {
-						errores++
-						return nil
-					}
-					if strings.Count(rel, string(filepath.Separator)) >= r.prof {
-						return fs.SkipDir
-					}
-					dir, err := archivoPerfil(root, rel, true)
-					if err != nil {
-						errores++
-						return fs.SkipDir
-					}
-					dir.Close()
-					return nil
+					return fs.SkipDir
 				}
-				if !d.Type().IsRegular() {
-					return nil
+				return nil
+			}
+			if d.IsDir() {
+				if saltar[strings.ToLower(d.Name())] {
+					return fs.SkipDir
 				}
-				visitados++
-				if visitados > maxVisitados {
-					motivos = append(motivos, r.origen+": limite de 20000 archivos por carpeta alcanzado")
-					s.Estado = "parcial"
-					return filepath.SkipAll
-				}
-				ext := strings.ToLower(filepath.Ext(ruta))
 				rel, err := filepath.Rel(r.ruta, ruta)
 				if err != nil {
 					errores++
 					return nil
 				}
-				dentroMods := false
-				for _, parte := range strings.Split(rel, string(filepath.Separator)) {
-					if strings.EqualFold(parte, "mods") {
-						dentroMods = true
-						break
-					}
+				if strings.Count(rel, string(filepath.Separator)) >= r.prof {
+					return fs.SkipDir
 				}
-				declarado := candidatoPerfil(d.Name(), true)
-				if !declarado && (!dentroMods || ext != "" && ext != ".disabled" && ext != ".old" && ext != ".bak" && ext != ".dat" && ext != ".bin") {
-					return nil
-				}
-				f, err := archivoPerfil(root, rel, false)
+				dir, err := archivoPerfil(root, rel, true)
 				if err != nil {
 					errores++
-					return nil
+					return fs.SkipDir
 				}
-				fi, err := f.Stat()
-				if err != nil {
-					f.Close()
-					errores++
-					return nil
-				}
-				if fi.Size() > maxArchivo {
-					errores++
-					f.Close()
-					return nil
-				}
-				if !declarado {
-					if fi.Size() < 1024 || fi.Size() > maxCandidato {
-						f.Close()
-						return nil
-					}
-					var firma [4]byte
-					n, _ := f.ReadAt(firma[:], 0)
-					if n != len(firma) || string(firma[:]) != "PK\x03\x04" {
-						f.Close()
-						return nil
-					}
-				}
-				if analizados >= maxAnalizados {
-					f.Close()
-					tope = true
-					motivos = append(motivos, "limite de 2000 jars analizados alcanzado; revision parcial")
-					s.Estado = "parcial"
-					return filepath.SkipAll
-				}
-				if fi.Size() > int64(maxBytes)-bytesLeidos {
-					f.Close()
-					tope = true
-					motivos = append(motivos, "limite de 1 GiB de archivos analizados alcanzado; revision parcial")
-					s.Estado = "parcial"
-					return filepath.SkipAll
-				}
-				bytesLeidos += fi.Size()
-				analizados++
-				info, err := jarinfo.AnalizarAbierto(f, ruta)
-				f.Close()
-				if err != nil {
-					errores++
-					return nil
-				}
-				errores += len(info.Errores)
-				anotarMods(info)
-				creado, modificado, accedido := fechasJar(fi)
-				hallados = append(hallados, JarEncontrado{
-					Info:       info,
-					Origen:     r.origen,
-					Estado:     "presente_en_disco",
-					Creado:     creado,
-					Modificado: modificado,
-					Accedido:   accedido,
-				})
+				dir.Close()
 				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			visitados++
+			if visitados > maxVisitados {
+				motivos = append(motivos, r.origen+": limite de 20000 archivos por carpeta alcanzado")
+				s.Estado = "parcial"
+				return filepath.SkipAll
+			}
+			ext := strings.ToLower(filepath.Ext(ruta))
+			rel, err := filepath.Rel(r.ruta, ruta)
+			if err != nil {
+				errores++
+				return nil
+			}
+			dentroMods := modsActivos
+			for _, parte := range strings.Split(rel, string(filepath.Separator)) {
+				if strings.EqualFold(parte, "mods") {
+					dentroMods = true
+					break
+				}
+			}
+			declarado := candidatoPerfil(d.Name(), true)
+			if !declarado && (!dentroMods || ext != "" && ext != ".disabled" && ext != ".old" && ext != ".bak" && ext != ".dat" && ext != ".bin") {
+				return nil
+			}
+			clave := strings.ToLower(filepath.Clean(ruta))
+			if rutasVistas[clave] {
+				return nil
+			}
+			f, err := archivoPerfil(root, rel, false)
+			if err != nil {
+				errores++
+				return nil
+			}
+			fi, err := f.Stat()
+			if err != nil {
+				f.Close()
+				errores++
+				return nil
+			}
+			if fi.Size() > maxArchivo {
+				errores++
+				f.Close()
+				return nil
+			}
+			if !declarado {
+				if fi.Size() < 1024 || fi.Size() > maxCandidato {
+					f.Close()
+					return nil
+				}
+				var firma [4]byte
+				n, _ := f.ReadAt(firma[:], 0)
+				if n != len(firma) || string(firma[:]) != "PK\x03\x04" {
+					f.Close()
+					return nil
+				}
+			}
+			if analizados >= maxAnalizados {
+				f.Close()
+				tope = true
+				motivos = append(motivos, "limite de 2000 jars analizados alcanzado; revision parcial")
+				s.Estado = "parcial"
+				return filepath.SkipAll
+			}
+			if fi.Size() > int64(maxBytes)-bytesLeidos {
+				f.Close()
+				tope = true
+				motivos = append(motivos, "limite de 1 GiB de archivos analizados alcanzado; revision parcial")
+				s.Estado = "parcial"
+				return filepath.SkipAll
+			}
+			bytesLeidos += fi.Size()
+			analizados++
+			info, err := jarinfo.AnalizarAbierto(f, ruta)
+			f.Close()
+			if err != nil {
+				errores++
+				return nil
+			}
+			errores += len(info.Errores)
+			anotarMods(info)
+			creado, modificado, accedido := fechasJar(fi)
+			hallados = append(hallados, JarEncontrado{
+				Info:       info,
+				Origen:     r.origen,
+				Estado:     "presente_en_disco",
+				Creado:     creado,
+				Modificado: modificado,
+				Accedido:   accedido,
 			})
-			root.Close()
-		}
+			rutasVistas[clave] = true
+			return nil
+		})
+		root.Close()
 	}
 
 	// Jars que un proceso Java abierto usa con -jar o -javaagent.
@@ -285,7 +306,7 @@ func jars(s *Seccion) error {
 	})
 	s.Datos = hallados
 
-	s.add("ok", "%d JAR o ZIP del juego · %d carpetas de launchers revisadas", analizados, raices)
+	s.add("ok", "%d JAR o ZIP del juego · %d carpetas revisadas", analizados, revisadas)
 	for _, m := range motivos {
 		s.add("NC", "%s", m)
 	}
