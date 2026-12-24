@@ -34,9 +34,13 @@ func resumenCobertura(r *Resultado) string {
 			completas++
 		}
 	}
-	resumen := fmt.Sprintf("COBERTURA · %d/%d secciones completas · %d avisos", completas, len(r.Datos), avisos)
-	if r.Plataforma == "linux" {
-		resumen += " · sin lectura de memoria"
+	etiqueta := "avisos"
+	if avisos == 1 {
+		etiqueta = "aviso"
+	}
+	resumen := fmt.Sprintf("COBERTURA · %d/%d secciones completas · %d %s", completas, len(r.Datos), avisos, etiqueta)
+	if r.Plataforma == "linux" && r.memoriaCobertura != "" {
+		resumen += " · " + r.memoriaCobertura
 	}
 	return resumen
 }

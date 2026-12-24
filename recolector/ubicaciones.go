@@ -37,16 +37,17 @@ func ubicaciones(s *Seccion) error {
 		maxFirma    = 256 << 20
 	)
 	type raiz struct {
-		ruta string
-		prof int
+		ruta  string
+		prof  int
+		disco bool
 	}
 	var raices []raiz
 	for _, u := range unidades() {
-		raices = append(raices, raiz{u, 1})
+		raices = append(raices, raiz{ruta: u, prof: 1, disco: true})
 	}
 	for _, p := range perfiles() {
-		raices = append(raices, raiz{filepath.Join(p, "Desktop"), 3}, raiz{filepath.Join(p, "Downloads"), 3},
-			raiz{filepath.Join(p, "AppData", "Roaming"), 2}, raiz{filepath.Join(p, "AppData", "Local", "Temp"), 2})
+		raices = append(raices, raiz{ruta: filepath.Join(p, "Desktop"), prof: 3}, raiz{ruta: filepath.Join(p, "Downloads"), prof: 3},
+			raiz{ruta: filepath.Join(p, "AppData", "Roaming"), prof: 2}, raiz{ruta: filepath.Join(p, "AppData", "Local", "Temp"), prof: 2})
 	}
 
 	var archivos []ArchivoSuelto
@@ -54,6 +55,12 @@ func ubicaciones(s *Seccion) error {
 		visitados := 0
 		filepath.WalkDir(r.ruta, func(ruta string, d fs.DirEntry, err error) error {
 			if err != nil || ruta == r.ruta {
+				return nil
+			}
+			if omitirEntrada(d) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if d.IsDir() {
@@ -68,7 +75,7 @@ func ubicaciones(s *Seccion) error {
 				return filepath.SkipAll
 			}
 			ext := strings.ToLower(filepath.Ext(ruta))
-			if ext != ".exe" && ext != ".jar" {
+			if ext != ".exe" && !(ext == ".jar" && r.disco) {
 				return nil
 			}
 			fi, err := d.Info()

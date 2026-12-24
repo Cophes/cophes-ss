@@ -22,17 +22,10 @@ func entorno() (time.Time, string) {
 	return inicioSS.Add(-windows.DurationSinceBoot()), versionWindows()
 }
 
-func avisar() {
-	fmt.Println("Se revisarán la memoria del juego, mods, procesos, ventanas y canales abiertos,")
-	fmt.Println("caché DNS, registros de ejecución, borrados de C:, tareas y categorías de limpieza.")
-	fmt.Println("También se comprueban máquinas virtuales y grabadores abiertos.")
-	fmt.Println("Se consultarán el perfil actual y los registros del sistema. Guarda el informe en una carpeta privada.")
-}
-
 func fuentes() []paso {
 	return []paso{
 		{"PROCESOS", "programas abiertos", procesos}, {"CANALES", "canales entre programas", canales},
-		{"JAVAW", "Minecraft y su memoria (tarda)", javaw},
+		{"JAVAW", "Minecraft y permiso de memoria", javaw},
 		{"DNS", "nombres en caché", dns}, {"VENTANAS", "ventanas ocultas a la captura", ventanas},
 		{"SERVICIOS", "servicios que guardan rastros", servicios}, {"RASTROS BORRADOS (USN)", "archivos borrados de C:", usn},
 		{"PREFETCH", "programas ejecutados", prefetch}, {"BAM", "programas ejecutados (BAM)", bam},

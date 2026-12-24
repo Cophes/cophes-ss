@@ -21,3 +21,6 @@ func FirmasIncluidas() *Firmas {
 	}
 	return f
 }
+
+// ListaReal distingue las firmas reales de las de ejemplo.
+func (f *Firmas) ListaReal() bool { return f != nil && !f.ejemplo && len(f.Clientes) > 0 }

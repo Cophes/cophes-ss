@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
@@ -21,7 +20,7 @@ import (
 	"mcss/recolector/informe"
 )
 
-const version = "0.9.1"
+const version = "0.9.4"
 
 type paso struct {
 	nombre, que string
@@ -109,21 +108,19 @@ func main() {
 	if consola {
 		intro()
 	}
-	fmt.Printf("Cophes SS %s · revisión local de Minecraft\n", version)
-	avisar()
-	fmt.Println("El informe local contiene rutas, horas y datos técnicos. Nada se envía por red.")
-	fmt.Println("Registro opcional para revisar nuevas reglas: clientes y señales, IDs de mods, hashes y")
-	fmt.Println("rasgos de JAR y un número aleatorio de la SS, sin rutas ni nombre del equipo.")
-	if *registro {
-		fmt.Println("Enter acepta con registro local. N y Enter cancela.")
-	} else {
-		fmt.Println("Enter acepta. R y Enter acepta con registro local. N y Enter cancela.")
+	cols, filas := dimensiones()
+	if consola {
+		fmt.Print("\x1b[2J\x1b[H")
 	}
-	respuesta, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	fmt.Print(pantallaConsentimiento(nombreSistema(), *registro, cols, filas, consola))
+	respuesta, err := entradaSS.ReadString('\n')
 	aceptar, extra := consentimiento(respuesta, err)
 	if !aceptar {
 		fmt.Println("Revisión cancelada.")
 		return
+	}
+	if consola {
+		fmt.Print("\x1b[2J\x1b[H")
 	}
 	inicioSS = time.Now()
 	var ver string
@@ -217,6 +214,12 @@ func resultados(b []byte, ruta string, registro bool) error {
 // progreso escribe una linea por seccion; mientras trabaja, la linea gira y cuenta los segundos.
 func progreso(nombre, que string) func(*Seccion) {
 	etiqueta := fmt.Sprintf("  %-24s %-34s", nombre, que)
+	if cols, _ := dimensiones(); consola && cols < 85 {
+		etiqueta = fmt.Sprintf("  %-20s", nombre)
+		if cols < 48 {
+			etiqueta = nombre
+		}
+	}
 	listo := make(chan struct{})
 	var wg sync.WaitGroup
 	if consola {
@@ -225,7 +228,9 @@ func progreso(nombre, que string) func(*Seccion) {
 			defer wg.Done()
 			t := time.Now()
 			for i := 0; ; i++ {
-				fmt.Printf("\r%s %c %ds", etiqueta, `|/-\`[i%4], int(time.Since(t).Seconds()))
+				escrituraSS.Lock()
+				fmt.Printf("\r\x1b[K%s %c %ds", etiqueta, `|/-\`[i%4], int(time.Since(t).Seconds()))
+				escrituraSS.Unlock()
 				select {
 				case <-listo:
 					return

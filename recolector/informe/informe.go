@@ -53,6 +53,7 @@ type Resultado struct {
 	Juego                                string
 	Veredicto                            string
 	Cliente                              string
+	memoriaCobertura                     string
 	Hallazgos                            []Hallazgo
 	Linea                                []Evento
 	Archivos                             []Archivo
@@ -281,6 +282,8 @@ func Analizar(datos []byte, f *Firmas) (*Resultado, error) {
 	if a.c.Plataforma == "windows" {
 		a.memoria(f)
 		a.javaSuelto()
+	} else {
+		a.memoriaLinux()
 	}
 	if f != nil && !f.ejemplo {
 		a.firmas(f)
@@ -327,7 +330,7 @@ func (a *analisis) datos(prefijo string, v any) bool {
 	return false
 }
 
-// noComprobado reconoce los avisos de "no se pudo leer" de versiones anteriores a la 0.4.0.
+// noComprobado reconoce los avisos de informes anteriores.
 func noComprobado(h hallazgoCrudo) bool {
 	t := strings.ToLower(h.Texto)
 	return h.Nivel == "NC" || strings.HasPrefix(t, "no comprobado") || strings.HasPrefix(t, "comprobado solo en parte") ||
@@ -736,9 +739,17 @@ func (a *analisis) firmas(f *Firmas) {
 				continue
 			}
 			tipo, limite := jar.uso()
-			a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: "ALTA", Seccion: "JARS", Tipo: tipo, Limite: limite, Cliente: cl.Nombre, Rutas: []string{jar.Ruta}, jar: &jar,
-				Titulo: fmt.Sprintf("%s · contenido asociado a %s", base(jar.Ruta), cl.Nombre),
-				Que:    fmt.Sprintf("El contenido de %s coincide con indicadores de %s.", base(jar.Ruta), cl.Nombre),
+			nivel := "ALTA"
+			titulo := fmt.Sprintf("%s · contenido asociado a %s", base(jar.Ruta), cl.Nombre)
+			que := fmt.Sprintf("El contenido de %s coincide con indicadores de %s.", base(jar.Ruta), cl.Nombre)
+			if jar.deshabilitadoSoloEnDisco() {
+				nivel = "MEDIA"
+				titulo = fmt.Sprintf("%s · deshabilitado por extensión, solo en disco · contenido asociado a %s", base(jar.Ruta), cl.Nombre)
+				que = fmt.Sprintf("El archivo %s está deshabilitado por su extensión .jar.disabled y solo consta en disco. Su contenido coincide con indicadores de %s.", base(jar.Ruta), cl.Nombre)
+			}
+			a.r.Hallazgos = append(a.r.Hallazgos, Hallazgo{Nivel: nivel, Seccion: "JARS", Tipo: tipo, Limite: limite, Cliente: cl.Nombre, Rutas: []string{jar.Ruta}, jar: &jar,
+				Titulo: titulo,
+				Que:    que,
 				Prueba: prueba})
 		}
 	}

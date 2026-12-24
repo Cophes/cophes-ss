@@ -195,3 +195,31 @@ func TestPersonalEnlazada(t *testing.T) {
 		t.Fatalf("%v %+v", err, s)
 	}
 }
+
+func TestPerfilLinuxAislado(t *testing.T) {
+	home := perfilPrueba(t)
+	jar := paquetePerfil(t, map[string]string{"fabric.mod.json": `{"id":"mod_prueba"}`, "mcmod.info": `[{"modid":"mod_prueba","version":"1"}]`, "META-INF/MANIFEST.MF": "Premain-Class: demo.Clase\r\n\r\n"})
+	crearArchivo(t, filepath.Join(home, "Descargas/prueba.jar"), jar)
+	fuera := t.TempDir()
+	crearArchivo(t, filepath.Join(fuera, "privado.jar"), jar)
+	for _, ruta := range []string{"enlace", "enlace.jar"} {
+		destino := fuera
+		if strings.HasSuffix(ruta, ".jar") {
+			destino = filepath.Join(fuera, "privado.jar")
+		}
+		if err := os.Symlink(destino, filepath.Join(home, ruta)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := unix.Mkfifo(filepath.Join(home, "tubo.jar"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Seccion{}
+	if err := jarsLinux(s); err != nil {
+		t.Fatal(err)
+	}
+	j := s.Datos.([]JarEncontrado)
+	if len(j) != 1 || filepath.Base(j[0].Ruta) != "prueba.jar" || modsPresentes["mod_prueba"] {
+		t.Fatal("un archivo del perfil se trató como instalado o se siguió un enlace")
+	}
+}

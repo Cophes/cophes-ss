@@ -24,8 +24,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Comprobaciones de javaw desde fuera del proceso.
-
 type HiloRaro struct {
 	TID    uint32 `json:"tid"`
 	Inicio uint64 `json:"inicio"`
@@ -63,7 +61,7 @@ const (
 	maxTextosBytes                  = 30 << 20
 )
 
-// hilosRaros: hilos cuyo punto de inicio no esta en ningun modulo cargado (codigo inyectado a mano).
+// hilosRaros localiza hilos que empiezan fuera de los módulos cargados.
 func hilosRaros(pid uint32, h windows.Handle, mods []Modulo) ([]HiloRaro, int, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
 	if err != nil {
@@ -112,7 +110,7 @@ func describirRegion(h windows.Handle, dir uintptr) string {
 	return fmt.Sprintf("%s protect=0x%X base=0x%X", tipo, mbi.Protect, mbi.AllocationBase)
 }
 
-// esPE: la region empieza con cabecera MZ y firma PE valida (un DLL o EXE cargado a mano).
+// esPE comprueba la cabecera MZ y la firma PE.
 func esPE(b []byte) bool {
 	if len(b) < 0x40 || b[0] != 'M' || b[1] != 'Z' {
 		return false
@@ -126,7 +124,7 @@ var funcionesVigiladas = []struct{ dll, fn string }{
 	{"ws2_32.dll", "send"}, {"ws2_32.dll", "recv"},
 }
 
-// desvios compara los primeros 16 bytes de funciones que suelen desviarse con los de la misma DLL cargada aqui.
+// desvios compara los primeros 16 bytes de cada función con la DLL local.
 func desvios(h windows.Handle, mods []Modulo) ([]Desvio, []string) {
 	var lista []Desvio
 	var avisos []string
@@ -189,7 +187,6 @@ func desvios(h windows.Handle, mods []Modulo) ([]Desvio, []string) {
 	return lista, avisos
 }
 
-// destinoSalto interpreta los saltos tipicos de un desvio al inicio de una funcion.
 func destinoSalto(h windows.Handle, dir uint64, b []byte) (uint64, bool) {
 	le := binary.LittleEndian
 	switch {
@@ -218,7 +215,7 @@ const accesoEscritura = windows.PROCESS_VM_WRITE | windows.PROCESS_CREATE_THREAD
 var procesosSistema = map[string]bool{"csrss.exe": true, "system": true, "lsass.exe": true, "wininit.exe": true,
 	"services.exe": true, "smss.exe": true, "registry": true, "memory compression": true, "secure system": true}
 
-// handlesConEscritura: procesos con un handle a javaw que permite escribir su memoria o crearle hilos.
+// handlesConEscritura identifica procesos con acceso de escritura o creación de hilos.
 func handlesConEscritura(pidJava uint32) ([]HandleEscritura, error) {
 	propio, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pidJava)
 	if err != nil {
@@ -356,8 +353,6 @@ func nombresProcesos() (map[uint32]string, map[uint32]uint32) {
 	return nombres, padres
 }
 
-// Filtro por forma de los textos de memoria: rutas de clase Java, rutas de Windows, URLs, dominios,
-// nombres de archivo e identificadores CamelCase.
 var reForma = regexp.MustCompile(`[A-Za-z_$][\w$]*(?:/[\w$]+){2,}|[a-z_][\w$]*(?:\.[\w$]+){2,}|[A-Za-z]:\\|(?i:https?://|wss?://)|(?i:[a-z0-9-]{2,}\.(?:com|net|org|gg|io|xyz|dev|me|cc|ru|cn|club|pro|app|co|to|lol|wtf|vip|cloud|site|online|store|shop)\b)|(?i:\.(?:jar|dll|exe|class|sys)\b)`)
 var reCamel = regexp.MustCompile(`[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*`)
 
@@ -371,7 +366,6 @@ func filtrarPorForma(textos []string) []string {
 	return r
 }
 
-// tamGzip mide cuanto ocupan los textos comprimidos (lo que pesaria enviarlos).
 func tamGzip(textos []string) int {
 	var b bytes.Buffer
 	w, _ := gzip.NewWriterLevel(&b, gzip.BestSpeed)
@@ -383,13 +377,11 @@ func tamGzip(textos []string) int {
 	return b.Len()
 }
 
-// Lo que JAVAW deja a otras secciones.
 var (
 	inicioJava     time.Time // inicio del proceso Java abierto mas antiguo
 	jarsDeProcesos []string  // jars de -jar / -javaagent que siguen en disco
 )
 
-// JarAusente: jar que el proceso Java usa o tiene en memoria y ya no esta en el disco.
 type JarAusente struct {
 	Ruta   string `json:"ruta"`
 	Origen string `json:"origen"` // linea de comandos o memoria
@@ -412,7 +404,7 @@ func jarsComando(linea string) []string {
 	return res
 }
 
-// jarsAusentes: jars de la linea de comandos y de la memoria que ya no existen (borrados con el juego abierto).
+// jarsAusentes busca rutas de JAR que ya no existen en disco.
 func jarsAusentes(p *ProcesoJava) []JarAusente {
 	vistos := map[string]bool{}
 	dentro := map[string]map[string]bool{}
@@ -444,7 +436,7 @@ func jarsAusentes(p *ProcesoJava) []JarAusente {
 	return res
 }
 
-// anidados: jars que los jars de una carpeta llevan dentro o citan en el Class-Path de su manifiesto.
+// anidados reúne los JAR internos y las referencias del manifiesto.
 func anidados(dir string, cache map[string]map[string]bool) map[string]bool {
 	if m, ok := cache[dir]; ok {
 		return m
@@ -475,7 +467,7 @@ func anidados(dir string, cache map[string]map[string]bool) map[string]bool {
 	return m
 }
 
-// classPath: entradas del Class-Path de un manifiesto (las lineas que empiezan con espacio continuan la anterior).
+// classPath une las líneas de continuación del manifiesto.
 func classPath(f *zip.File) []string {
 	r, err := f.Open()
 	if err != nil {

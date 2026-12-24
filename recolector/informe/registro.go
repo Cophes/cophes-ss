@@ -453,6 +453,9 @@ func Registro(datos []byte, f *Firmas) ([]byte, error) {
 			parcial[nombre] = true
 		}
 	}
+	if plataforma == "linux" && slices.ContainsFunc(analizado.NoComprobado, func(n string) bool { return strings.HasPrefix(n, "MEMORIA:") }) {
+		parcial["MEMORIA"] = true
+	}
 	for nombre := range parcial {
 		resultado.Cobertura.FuentesParciales = append(resultado.Cobertura.FuentesParciales, nombre)
 	}
@@ -512,7 +515,7 @@ func (r *registroSalida) resumir(a *Resultado, f *Firmas) {
 
 // seccionConocida devuelve el nombre propio de una sección o "" si no existe.
 func seccionConocida(nombre string) string {
-	for _, s := range append([]string{"HISTORIAL", "ENTORNO"}, seccionesEsperadas...) {
+	for _, s := range append([]string{"HISTORIAL", "ENTORNO", "MEMORIA"}, seccionesEsperadas...) {
 		if strings.HasPrefix(nombre, s) {
 			return s
 		}
@@ -597,7 +600,7 @@ func normalizarSHA256Registro(s string) (string, bool) {
 
 func esOrigenNeutroRegistro(origen string) bool {
 	switch strings.ToLower(origen) {
-	case "descargas", "escritorio", "temp", "biblioteca", "proceso java", "versiones":
+	case "perfil", "descargas", "escritorio", "temp", "biblioteca", "proceso java", "versiones":
 		return true
 	default:
 		return false

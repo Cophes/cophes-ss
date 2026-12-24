@@ -5,12 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"mcss/recolector/jarinfo"
 )
 
@@ -27,9 +27,6 @@ func raicesJars(p string) []raizJar {
 		{"prism", filepath.Join(p, "AppData", "Roaming", "PrismLauncher", "instances"), 3},
 		{"modrinth", filepath.Join(p, "AppData", "Roaming", "ModrinthApp", "profiles"), 2},
 		{"curseforge", filepath.Join(p, "curseforge", "minecraft", "Instances"), 2},
-		{"descargas", filepath.Join(p, "Downloads"), 3},
-		{"escritorio", filepath.Join(p, "Desktop"), 3},
-		{"temp", filepath.Join(p, "AppData", "Local", "Temp"), 1},
 		{"versiones", filepath.Join(p, "AppData", "Roaming", ".minecraft", "versions"), 1},
 	}
 }
@@ -46,6 +43,33 @@ func fechasJar(fi fs.FileInfo) (creado, modificado, accedido time.Time) {
 	return creado, modificado, accedido
 }
 
+// estadoLocalWindows descarta rutas de red y redirecciones.
+func estadoLocalWindows(ruta string) (os.FileInfo, error) {
+	ruta = filepath.Clean(ruta)
+	vol := filepath.VolumeName(ruta)
+	if !filepath.IsAbs(ruta) || len(vol) != 2 || vol[1] != ':' {
+		return nil, os.ErrInvalid
+	}
+	base := vol + string(filepath.Separator)
+	p, err := windows.UTF16PtrFromString(base)
+	if err != nil || windows.GetDriveType(p) == windows.DRIVE_REMOTE {
+		return nil, os.ErrInvalid
+	}
+	var fi os.FileInfo
+	for _, parte := range strings.Split(strings.TrimPrefix(ruta, base), string(filepath.Separator)) {
+		base = filepath.Join(base, parte)
+		st, err := os.Lstat(base)
+		if err != nil {
+			return nil, err
+		}
+		if remoto(st) {
+			return nil, os.ErrInvalid
+		}
+		fi = st
+	}
+	return fi, nil
+}
+
 func jars(s *Seccion) error {
 	const (
 		maxVisitados  = 20000
@@ -59,65 +83,53 @@ func jars(s *Seccion) error {
 		"libraries": true, "assets": true, "versions": true, "saves": true,
 		"screenshots": true, "logs": true, "crash-reports": true, "natives": true,
 		"runtime": true, "jre": true, "node_modules": true, ".git": true,
-	}
-	descartar := map[string]bool{
-		".docx": true, ".xlsx": true, ".pptx": true, ".odt": true, ".ods": true, ".odp": true,
-		".epub": true, ".apk": true, ".ipa": true, ".xpi": true, ".crx": true, ".msix": true,
-		".appx": true, ".nupkg": true, ".whl": true, ".vsix": true,
+		"documents": true, "documentos": true, "my documents": true, "mis documentos": true,
 	}
 
 	var (
-		hallados       []JarEncontrado
-		motivos        []string
-		erroresDetalle []string
-		raices         int
-		analizados     int
-		errores        int
-		bytesLeidos    int64
-		tope           bool
+		hallados    []JarEncontrado
+		motivos     []string
+		raices      int
+		analizados  int
+		errores     int
+		bytesLeidos int64
+		tope        bool
 	)
-	agregarError := func(ruta string, err error) {
-		errores++
-		if len(erroresDetalle) < 10 {
-			erroresDetalle = append(erroresDetalle, ruta+": "+err.Error())
-		}
+	homes := perfiles()
+	if len(homes) == 0 {
+		s.Estado = "parcial"
+		s.add("NC", "Sin perfil local disponible para revisar JAR")
 	}
-	agregarErroresInfo := func(ruta string, lista []string) {
-		for _, err := range lista {
-			errores++
-			if len(erroresDetalle) < 10 {
-				erroresDetalle = append(erroresDetalle, ruta+": "+err)
-			}
-		}
-	}
-
-	for _, p := range perfiles() {
+	for _, p := range homes {
 		for _, r := range raicesJars(p) {
 			if tope {
 				break
 			}
-			st, err := os.Stat(r.ruta)
+			root, err := abrirPerfil(r.ruta)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
-					agregarError(r.ruta, err)
+					errores++
 				}
-				continue
-			}
-			if !st.IsDir() {
 				continue
 			}
 			raices++
 			visitados := 0
 			_ = filepath.WalkDir(r.ruta, func(ruta string, d fs.DirEntry, err error) error {
 				if err != nil {
-					agregarError(ruta, err)
+					errores++
 					return nil
 				}
 				if ruta == r.ruta {
 					return nil
 				}
+				if omitirEntrada(d) {
+					if d.IsDir() {
+						return fs.SkipDir
+					}
+					return nil
+				}
 				if d.IsDir() {
-					if d.Type()&fs.ModeSymlink != 0 || d.Type()&os.ModeIrregular != 0 || saltar[strings.ToLower(d.Name())] {
+					if saltar[strings.ToLower(d.Name())] {
 						return fs.SkipDir
 					}
 					rel, err := filepath.Rel(r.ruta, ruta)
@@ -128,6 +140,12 @@ func jars(s *Seccion) error {
 					if strings.Count(rel, string(filepath.Separator)) >= r.prof {
 						return fs.SkipDir
 					}
+					dir, err := archivoPerfil(root, rel, true)
+					if err != nil {
+						errores++
+						return fs.SkipDir
+					}
+					dir.Close()
 					return nil
 				}
 				if !d.Type().IsRegular() {
@@ -140,29 +158,59 @@ func jars(s *Seccion) error {
 					return filepath.SkipAll
 				}
 				ext := strings.ToLower(filepath.Ext(ruta))
-				if descartar[ext] {
+				rel, err := filepath.Rel(r.ruta, ruta)
+				if err != nil {
+					errores++
 					return nil
 				}
-				fi, err := d.Info()
+				dentroMods := false
+				for _, parte := range strings.Split(rel, string(filepath.Separator)) {
+					if strings.EqualFold(parte, "mods") {
+						dentroMods = true
+						break
+					}
+				}
+				declarado := candidatoPerfil(d.Name(), true)
+				if !declarado && (!dentroMods || ext != "" && ext != ".disabled" && ext != ".old" && ext != ".bak" && ext != ".dat" && ext != ".bin") {
+					return nil
+				}
+				f, err := archivoPerfil(root, rel, false)
 				if err != nil {
-					agregarError(ruta, err)
+					errores++
+					return nil
+				}
+				fi, err := f.Stat()
+				if err != nil {
+					f.Close()
+					errores++
 					return nil
 				}
 				if fi.Size() > maxArchivo {
+					errores++
+					f.Close()
 					return nil
 				}
-				if ext != ".jar" && ext != ".zip" {
-					if fi.Size() < 1024 || fi.Size() > maxCandidato || !jarinfo.EsZip(ruta) {
+				if !declarado {
+					if fi.Size() < 1024 || fi.Size() > maxCandidato {
+						f.Close()
+						return nil
+					}
+					var firma [4]byte
+					n, _ := f.ReadAt(firma[:], 0)
+					if n != len(firma) || string(firma[:]) != "PK\x03\x04" {
+						f.Close()
 						return nil
 					}
 				}
 				if analizados >= maxAnalizados {
+					f.Close()
 					tope = true
 					motivos = append(motivos, "limite de 2000 jars analizados alcanzado; revision parcial")
 					s.Estado = "parcial"
 					return filepath.SkipAll
 				}
 				if fi.Size() > int64(maxBytes)-bytesLeidos {
+					f.Close()
 					tope = true
 					motivos = append(motivos, "limite de 1 GiB de archivos analizados alcanzado; revision parcial")
 					s.Estado = "parcial"
@@ -170,19 +218,14 @@ func jars(s *Seccion) error {
 				}
 				bytesLeidos += fi.Size()
 				analizados++
-				info, err := jarinfo.Analizar(ruta)
+				info, err := jarinfo.AnalizarAbierto(f, ruta)
+				f.Close()
 				if err != nil {
-					agregarError(ruta, err)
+					errores++
 					return nil
 				}
-				if len(info.Errores) > 0 {
-					agregarErroresInfo(ruta, info.Errores)
-				}
+				errores += len(info.Errores)
 				anotarMods(info)
-				privado := r.origen == "descargas" || r.origen == "escritorio" || r.origen == "temp"
-				if privado && info.Clases == 0 && !slices.ContainsFunc(info.Internos, func(i jarinfo.Interno) bool { return i.Clases > 0 || len(i.Mods) > 0 || i.Agente }) && len(info.Mods) == 0 && len(info.Manifiesto) == 0 {
-					return nil
-				}
 				creado, modificado, accedido := fechasJar(fi)
 				hallados = append(hallados, JarEncontrado{
 					Info:       info,
@@ -194,6 +237,7 @@ func jars(s *Seccion) error {
 				})
 				return nil
 			})
+			root.Close()
 		}
 	}
 
@@ -203,11 +247,15 @@ func jars(s *Seccion) error {
 		for _, j := range hallados {
 			repetido = repetido || strings.EqualFold(j.Ruta, r)
 		}
-		fi, err := os.Stat(r)
+		fi, err := estadoLocalWindows(r)
 		if repetido || err != nil {
 			if !repetido && err != nil && !errors.Is(err, fs.ErrNotExist) {
-				agregarError(r, err)
+				errores++
 			}
+			continue
+		}
+		if !fi.Mode().IsRegular() || fi.Size() > maxArchivo {
+			errores++
 			continue
 		}
 		if fi.Size() > int64(maxBytes)-bytesLeidos {
@@ -218,16 +266,18 @@ func jars(s *Seccion) error {
 		bytesLeidos += fi.Size()
 		info, err := jarinfo.Analizar(r)
 		if err != nil {
-			agregarError(r, err)
+			errores++
 			continue
 		}
-		if len(info.Errores) > 0 {
-			agregarErroresInfo(r, info.Errores)
-		}
+		errores += len(info.Errores)
 		anotarMods(info)
 		analizados++
 		creado, modificado, accedido := fechasJar(fi)
 		hallados = append(hallados, JarEncontrado{Info: info, Origen: "proceso java", Estado: "presente_en_disco", Creado: creado, Modificado: modificado, Accedido: accedido})
+	}
+
+	if len(homes) > 0 {
+		hallados = revisarPerfil(s, homes[0], hallados)
 	}
 
 	sort.Slice(hallados, func(i, j int) bool {
@@ -235,16 +285,13 @@ func jars(s *Seccion) error {
 	})
 	s.Datos = hallados
 
-	s.add("ok", "%d jars/zips analizados · %d carpetas de launchers y usuario revisadas", analizados, raices)
+	s.add("ok", "%d JAR o ZIP del juego · %d carpetas de launchers revisadas", analizados, raices)
 	for _, m := range motivos {
 		s.add("NC", "%s", m)
 	}
 	if errores > 0 {
 		s.Estado = "parcial"
 		s.add("NC", "%d archivos o metadatos no se pudieron analizar", errores)
-		for _, detalle := range erroresDetalle {
-			s.add("NC", "%s", detalle)
-		}
 	}
 
 	describirJars(s, hallados)

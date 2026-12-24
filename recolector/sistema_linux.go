@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"runtime"
 	"time"
@@ -19,19 +18,11 @@ func entorno() (time.Time, string) {
 	return boot, "Linux " + runtime.GOARCH
 }
 
-func avisar() {
-	fmt.Println("Se revisarán el proceso Java de Minecraft de tu usuario, sus opciones de arranque y")
-	fmt.Println("los JAR que tiene abiertos, los mods y JAR del juego y las listas de mods de los")
-	fmt.Println("últimos 14 días. No se leerá memoria.")
-	fmt.Println("Del historial de bash, zsh y fish y de tus órdenes con sudo se guardan la categoría")
-	fmt.Println("y la hora: borrado de mods, historial o registros, ptrace_scope y precarga de bibliotecas.")
-	fmt.Println("También se comprueban máquinas virtuales, grabadores abiertos y ventanas ocultas a la captura.")
-}
-
 func fuentes() []paso {
 	return []paso{
 		{"JAVAW", "Minecraft de tu usuario", javaLinux},
-		{"JARS", "JAR y mods del juego", jarsLinux},
+		{"MEMORIA", "memoria privada de Minecraft", memoriaLinux},
+		{"JARS", "JAR del juego y del perfil", jarsLinux},
 		{"JUEGO", "perfiles y listas de mods", juego},
 		{"HISTORIAL", "categorías de comandos", historial},
 		{"ENTORNO", "máquina virtual y captura", entornoLinux},

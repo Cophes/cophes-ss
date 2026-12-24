@@ -289,6 +289,54 @@ func TestContenidoRenombrado(t *testing.T) {
 	}
 }
 
+func TestJarDisabledSoloEnDiscoReducePrioridad(t *testing.T) {
+	modDemo := []mod{{ID: "mod_demo", Version: "1.0"}}
+	b, _ := json.Marshal(map[string]any{"ss_iniciada": ss, "plataforma": "linux", "secciones": []map[string]any{
+		{"nombre": "JARS", "estado": "ok", "datos": []jarDisco{
+			{Ruta: "/tmp/Cliente.JAR.DiSaBlEd", Mods: modDemo},
+			{Ruta: "/tmp/otra-copia.jar", Mods: modDemo},
+			{Ruta: "/tmp/abierto.jar.disabled", Abierto: true, Mods: modDemo},
+			{Ruta: "/tmp/borrado.jar.disabled", Borrado: true, Mods: modDemo},
+		}},
+		{"nombre": "JUEGO", "estado": "ok", "datos": []map[string]any{{"ruta": "/juego", "logs": []map[string]any{{
+			"archivo": "/juego/logs/latest.log", "modificado": hace(1), "mods": modDemo,
+		}}}}},
+	}})
+	r, err := Analizar(b, &Firmas{Clientes: []Cliente{{Nombre: "ClienteDemo", Mods: []string{"mod_demo"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	porRuta := map[string]Hallazgo{}
+	registros := 0
+	for _, h := range r.Hallazgos {
+		if h.Seccion == "JARS" && len(h.Rutas) > 0 {
+			porRuta[h.Rutas[0]] = h
+		}
+		if h.Seccion == "JUEGO" {
+			registros++
+		}
+	}
+	deshabilitado, ok := porRuta["/tmp/Cliente.JAR.DiSaBlEd"]
+	if !ok || deshabilitado.Nivel != "MEDIA" || deshabilitado.Tipo != "En disco" {
+		t.Fatalf("hallazgo deshabilitado: %+v", deshabilitado)
+	}
+	texto := strings.ToLower(deshabilitado.Titulo + " " + deshabilitado.Que)
+	for _, frase := range []string{"deshabilitado por extensión", "solo en disco", ".jar.disabled"} {
+		if !strings.Contains(texto, frase) {
+			t.Errorf("hallazgo sin %q: %s", frase, texto)
+		}
+	}
+	for _, ruta := range []string{"/tmp/otra-copia.jar", "/tmp/abierto.jar.disabled", "/tmp/borrado.jar.disabled"} {
+		if h, ok := porRuta[ruta]; !ok || h.Nivel != "ALTA" {
+			t.Errorf("se perdió o bajó evidencia independiente de %s: %+v", ruta, h)
+		}
+	}
+	if registros == 0 {
+		t.Fatal("se ocultó el hallazgo independiente del registro del juego")
+	}
+}
+
 func TestAbrirSoloArchivos(t *testing.T) {
 	if _, err := Abrir(t.TempDir()); err == nil {
 		t.Fatal("carpeta aceptada como informe")

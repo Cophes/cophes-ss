@@ -88,6 +88,12 @@ func javaw(s *Seccion) error {
 			s.Estado = "parcial"
 			continue
 		}
+		if !mismaCuenta(h) {
+			windows.CloseHandle(h)
+			s.Estado = "parcial"
+			s.add("NC", "Se omitió un proceso Java de otra cuenta o sin propietario verificable")
+			continue
+		}
 		linea, err := lineaComandosConError(h)
 		ruta := rutaProceso(h)
 		inicio, inicioOk := inicioProcesoHandle(h)
@@ -126,14 +132,47 @@ func javaw(s *Seccion) error {
 		return nil
 	}
 
+	var pids []uint32
+	for _, p := range confirmados {
+		pids = append(pids, p.PID)
+	}
+	permitida := pedirMemoria(pids)
+	if !permitida {
+		s.Estado = "parcial"
+		s.add("NC", "Lectura de memoria omitida por decisión del usuario")
+	}
 	windir := strings.ToLower(os.Getenv("WINDIR")) + `\`
-	pfDLL := dllEnPrefetchJavaw()
+	var pfDLL []string
+	if permitida {
+		pfDLL = dllEnPrefetchJavaw()
+	}
 	for _, detectado := range confirmados {
 		pid := detectado.PID
 		p := &ProcesoJava{PID: pid, Minecraft: true, Ruta: detectado.Ruta, Inicio: detectado.Inicio,
 			LineaComandos: detectado.LineaComandos}
 		if dir := minecraftid.DirJuego(p.LineaComandos); filepath.IsAbs(dir) {
 			p.Perfil = filepath.Clean(dir)
+		}
+		if !p.Inicio.IsZero() && (inicioJava.IsZero() || p.Inicio.Before(inicioJava)) {
+			inicioJava = p.Inicio
+		}
+		for _, r := range jarsComando(p.LineaComandos) {
+			if _, err := os.Stat(r); err == nil {
+				jarsDeProcesos = append(jarsDeProcesos, r)
+			}
+		}
+		cl := strings.ToLower(p.LineaComandos)
+		if strings.Contains(cl, "-javaagent") {
+			s.alerta("MEDIA",
+				p.Inicio, jarsComando(p.LineaComandos), "Minecraft (PID %d) se abrio con -javaagent %s", pid, strings.Join(jarsComando(p.LineaComandos), " "))
+		}
+		if strings.Contains(cl, "-xbootclasspath") {
+			s.alerta("MEDIA", p.Inicio, nil,
+				"Minecraft (PID %d) se abrio con -Xbootclasspath", pid)
+		}
+		if !permitida {
+			lista = append(lista, p)
+			continue
 		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, pid)
 		if err != nil {
@@ -143,7 +182,7 @@ func javaw(s *Seccion) error {
 			continue
 		}
 		inicioActual, inicioOk := inicioProcesoHandle(h)
-		if !inicioOk || !inicioActual.Equal(detectado.Inicio) {
+		if !inicioOk || !inicioActual.Equal(detectado.Inicio) || !mismaCuenta(h) {
 			windows.CloseHandle(h)
 			s.add("NC", "Minecraft PID %d cambio de proceso antes de analizar la memoria", pid)
 			s.Estado = "parcial"
@@ -181,14 +220,6 @@ func javaw(s *Seccion) error {
 			s.add("NC", "Minecraft PID %d · no se pudo leer la memoria", pid)
 		}
 		p.JarsAusentes = jarsAusentes(p)
-		if !p.Inicio.IsZero() && (inicioJava.IsZero() || p.Inicio.Before(inicioJava)) {
-			inicioJava = p.Inicio
-		}
-		for _, r := range jarsComando(p.LineaComandos) {
-			if _, err := os.Stat(r); err == nil {
-				jarsDeProcesos = append(jarsDeProcesos, r)
-			}
-		}
 		var errHilos error
 		p.HilosRaros, p.HilosTotal, errHilos = hilosRaros(pid, h, p.Modulos)
 		if len(p.Modulos) == 0 {
@@ -223,21 +254,12 @@ func javaw(s *Seccion) error {
 		}
 		s.add("", "PID %d · abierto %s · %d DLL · %d MB leidos en %d ms · %d textos unicos (%.1f MB)",
 			pid, hora(p.Inicio), len(p.Modulos), p.BytesLeidos>>20, p.LecturaMs, len(p.Textos), float64(p.TextosBytes)/1e6)
-		cl := strings.ToLower(p.LineaComandos)
-		if strings.Contains(cl, "-javaagent") {
-			s.alerta("MEDIA",
-				p.Inicio, jarsComando(p.LineaComandos), "Minecraft (PID %d) se abrio con -javaagent %s", pid, strings.Join(jarsComando(p.LineaComandos), " "))
-		}
 		for _, j := range p.JarsAusentes {
 			nivel := "MEDIA"
 			if j.Origen != "memoria" || strings.Contains(strings.ToLower(j.Ruta), `\mods\`) {
 				nivel = "ALTA"
 			}
 			s.alerta(nivel, time.Time{}, []string{j.Ruta}, "%s figura en %s de Minecraft (PID %d) · archivo ausente en esa ruta", filepath.Base(j.Ruta), j.Origen, pid)
-		}
-		if strings.Contains(cl, "-xbootclasspath") {
-			s.alerta("MEDIA", p.Inicio, nil,
-				"Minecraft (PID %d) se abrio con -Xbootclasspath", pid)
 		}
 		var sinFirma []string
 		for _, m := range p.Modulos {
@@ -294,6 +316,20 @@ func javaw(s *Seccion) error {
 	}
 	s.Datos = lista
 	return nil
+}
+
+func mismaCuenta(h windows.Handle) bool {
+	var token windows.Token
+	if windows.OpenProcessToken(h, windows.TOKEN_QUERY, &token) != nil {
+		return false
+	}
+	defer token.Close()
+	titular, err := token.GetTokenUser()
+	if err != nil {
+		return false
+	}
+	actual, err := windows.GetCurrentProcessToken().GetTokenUser()
+	return err == nil && actual.User.Sid.Equals(titular.User.Sid)
 }
 
 type procesoJavaSistema struct {
@@ -456,7 +492,6 @@ func dllEnPrefetchJavaw() []string {
 	return r
 }
 
-// La linea de comandos de Minecraft lleva el token de la cuenta (--accessToken): nunca se guarda.
 var (
 	reSecreto = regexp.MustCompile(`(?i)(\S*(?:token|session|password|secret)\S*?)([ =:])("[^"]*"|\S+)`)
 	reJWT     = regexp.MustCompile(`(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{16,}`)
@@ -472,7 +507,7 @@ func ocultarSecretos(cl string) (string, []string) {
 	return reSecreto.ReplaceAllString(cl, "$1$2<oculto>"), secretos
 }
 
-// guardable descarta de los textos en memoria los tokens (JWT "eyJ...") y los secretos de la linea de comandos.
+// guardable filtra JWT y secretos detectados al iniciar Java.
 func guardable(t string, secretos []string) bool {
 	if reJWT.MatchString(t) {
 		return false
@@ -485,7 +520,7 @@ func guardable(t string, secretos []string) bool {
 	return true
 }
 
-// leerMemoria recorre la memoria privada y mapeada (no las DLL) y saca textos ASCII y UTF-16 sin duplicados.
+// leerMemoria extrae textos ASCII y UTF-16 sin duplicados.
 func leerMemoria(h windows.Handle, p *ProcesoJava, secretos []string) {
 	t := time.Now()
 	unicos := map[string]struct{}{}
