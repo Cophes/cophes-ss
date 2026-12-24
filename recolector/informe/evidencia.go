@@ -52,6 +52,10 @@ func (j jarDisco) uso() (string, string) {
 	return "En disco", "La presencia del archivo o carpeta no demuestra que se haya usado."
 }
 
+func (j jarDisco) deshabilitadoSoloEnDisco() bool {
+	return !j.Abierto && !j.Borrado && strings.HasSuffix(strings.ToLower(j.Ruta), ".jar.disabled")
+}
+
 // coincidencias compara un JAR y sus JAR internos con los indicadores del cliente.
 func (cl Cliente) coincidencias(j jarDisco) []string {
 	prueba := cl.contenido(jarInterno{SHA256: j.SHA256, Mods: j.Mods, Paquetes: j.Paquetes})
@@ -107,9 +111,17 @@ func (a *analisis) cobertura(f *Firmas) {
 	esperadas := seccionesEsperadas
 	if a.c.Plataforma == "linux" {
 		esperadas = []string{"JAVAW", "JARS", "JUEGO"}
+		if versionConMemoriaLinux(a.c.Version) {
+			esperadas = append(esperadas, "MEMORIA")
+		}
 	}
 	for _, nombre := range esperadas {
-		if !slices.ContainsFunc(a.c.Secciones, func(s seccionCruda) bool { return strings.HasPrefix(s.Nombre, nombre) }) {
+		if !slices.ContainsFunc(a.c.Secciones, func(s seccionCruda) bool {
+			if nombre == "MEMORIA" {
+				return s.Nombre == nombre
+			}
+			return strings.HasPrefix(s.Nombre, nombre)
+		}) {
 			a.aviso(nombre + ": sección ausente")
 		}
 	}
@@ -172,6 +184,9 @@ func (a *analisis) contexto(h *Hallazgo) {
 				h.Tipo = "Agente Java"
 				h.Limite = "El argumento de inicio pide cargar un agente. No acredita qué hizo ni si la carga terminó."
 			}
+		case "MEMORIA":
+			h.Tipo = "JAR mapeado con marca de borrado"
+			h.Limite = "Una actualización puede dejar este rastro."
 		case "JARS", "UBICACIONES":
 			h.Tipo, h.Limite = jarDisco{}.uso()
 			if len(h.Rutas) > 0 && h.Seccion == "JARS" {

@@ -147,10 +147,23 @@ func AnalizarAbierto(f *os.File, ruta string) (*Info, error) {
 
 // TieneJava indica si un ZIP contiene clases, un manifiesto o JAR internos.
 func TieneJava(f io.ReaderAt, tam int64) bool {
+	ok, _ := IndiceJava(f, tam)
+	return ok
+}
+
+// IndiceJava identifica Java o metadatos de mods en el índice del ZIP.
+func IndiceJava(f io.ReaderAt, tam int64) (bool, error) {
 	zr, err := zip.NewReader(f, tam)
-	return err == nil && slices.ContainsFunc(zr.File, func(e *zip.File) bool {
-		return e.Name == "META-INF/MANIFEST.MF" || tieneSufijo(strings.ToLower(e.Name), ".class", ".jar")
-	})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(zr.File, func(e *zip.File) bool {
+		switch e.Name {
+		case "META-INF/MANIFEST.MF", "fabric.mod.json", "quilt.mod.json", "mcmod.info", "META-INF/mods.toml", "META-INF/neoforge.mods.toml":
+			return true
+		}
+		return tieneSufijo(strings.ToLower(e.Name), ".class", ".jar")
+	}), nil
 }
 
 // DeclaraAgente indica si el manifiesto define un agente Java.

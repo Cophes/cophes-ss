@@ -21,3 +21,6 @@ func FirmasIncluidas() *Firmas {
 	}
 	return f
 }
+
+// ListaReal indica si están disponibles las reglas de clientes.
+func (f *Firmas) ListaReal() bool { return f != nil && !f.ejemplo && len(f.Clientes) > 0 }

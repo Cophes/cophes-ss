@@ -190,7 +190,10 @@ func jarsLinux(s *Seccion) error {
 	}
 	for _, p := range perfilesLinux {
 		dir := filepath.Join(p.dir, "versions")
-		versiones, _ := entradasJuego(dir, 1024)
+		versiones, err := entradasJuego(dir, 1024)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			b.omitidos++
+		}
 		for _, v := range versiones {
 			if v.IsDir() {
 				b.buscar(filepath.Join(dir, v.Name()), "versiones", -1)
@@ -202,9 +205,11 @@ func jarsLinux(s *Seccion) error {
 	for _, j := range hallados {
 		anotarMods(j.Info)
 	}
+	juego := len(hallados)
+	hallados = revisarPerfil(s, home, hallados)
 	sort.SliceStable(hallados, func(i, j int) bool { return hallados[i].Modificado.After(hallados[j].Modificado) })
 	s.Datos = hallados
-	s.add("ok", "%d JAR o ZIP · %d perfiles del juego · %.1f MiB", len(hallados), len(perfilesLinux), float64(b.bytes)/(1<<20))
+	s.add("ok", "%d JAR o ZIP · %d perfiles del juego · %.1f MiB", juego, len(perfilesLinux), float64(b.bytes)/(1<<20))
 	if fallos+b.omitidos > 0 {
 		s.Estado = "parcial"
 		s.add("NC", "%d archivos con lectura incompleta y %d omisiones por límites, enlaces o permisos", fallos, b.omitidos)

@@ -18,7 +18,13 @@ En Linux x86_64 o ARM64 abre una terminal en una carpeta privada de tu usuario y
 curl -fsSL https://ss.xkeern.space/linux | bash
 ```
 
-Los ejecutables también están en [Releases](https://github.com/Cophes/cophes-ss/releases/latest). Deja Minecraft abierto durante la revisión. Pulsa Enter para empezar o escribe N y pulsa Enter para cancelar. Con R y Enter también se guarda el registro técnico.
+Los ejecutables también están en [Releases](https://github.com/Cophes/cophes-ss/releases/latest). Deja Minecraft abierto. Windows pide permiso de administrador para consultar registros del sistema y el diario de cambios del disco.
+
+- **Enter** inicia la revisión y guarda el informe local.
+- **R y Enter** añade el registro técnico.
+- **N y Enter** cancela antes de recoger datos.
+
+Si se identifica Minecraft en tu cuenta, aparece otro aviso con los identificadores de proceso (PID). **S y Enter** autoriza la lectura de memoria de esas instancias durante esta revisión. **Enter** la omite y continúa con el resto. Si el sistema impide la lectura, queda indicado en el informe.
 
 | Tecla | Acción |
 | --- | --- |
@@ -46,17 +52,26 @@ También puedes extraerlo de una SS guardada con `-abrir` y `-registro`. El regi
 
 ## Qué revisa cada sistema
 
-En Linux hay cinco secciones. Reconoce instalaciones del launcher oficial, Prism, Modrinth, Lunar y CurseForge.
+En ambos sistemas, JARS revisa primero el juego y después busca JAR en las carpetas locales del usuario. En Descargas, Escritorio y temporales del perfil también consulta el índice de los ZIP para localizar clases, mods y JAR internos. La búsqueda adicional muestra cuántas carpetas y archivos revisó y conserva solo los que coinciden con una regla. Omite enlaces, ubicaciones de credenciales y navegadores, carpetas de Git y dependencias de Node. Si llega a un límite o falla una lectura, lo indica en los avisos.
+
+Un mod con extensión `.jar.disabled` que solo aparece en disco se marca como deshabilitado con prioridad MEDIA. El detalle indica por separado si Minecraft tenía el archivo abierto o si el mod figura en un registro de la partida.
+
+En Linux hay seis secciones. Reconoce instalaciones del launcher oficial, Prism, Modrinth, Lunar y CurseForge.
 
 | Sección | Qué lee |
 | --- | --- |
 | JAVAW | Proceso Java de Minecraft del usuario actual, opciones de arranque, agentes y bibliotecas precargadas. |
+| MEMORIA | Bibliotecas y JAR con marca de borrado en el mapa de la JVM. Si Linux permite la lectura, compara indicadores conocidos con páginas privadas residentes del juego. |
 | JARS | Mods, versiones y los JAR que Minecraft tiene abiertos, también si ya se borraron de la carpeta. Abre los JAR que van dentro de otros. |
 | JUEGO | Listas de mods de los registros recientes, vinculadas a la instancia abierta. |
 | HISTORIAL | Categoría y hora de comandos de bash, zsh, fish y sudo: borrado de mods o del historial, limpieza del journal, `ptrace_scope` y `LD_PRELOAD`. |
 | ENTORNO | Máquina virtual, grabadores abiertos, cámara virtual y ventanas ocultas a la captura en Hyprland, niri y KWin. |
 
-En Windows hay quince secciones. La revisión empieza por los procesos, la memoria de Minecraft, el DNS y los canales abiertos. Después consulta archivos, el diario de cambios de C:, los registros del sistema y si el equipo es una máquina virtual.
+MEMORIA solo se aplica a instancias de Minecraft confirmadas del usuario actual. El resultado indica cuántos MiB se revisaron y si hubo restricciones de acceso. Se guardan recuentos de coincidencias, sin copiar textos ni generar volcados de memoria. Un texto puede quedar en la JVM después de descargar un mod o aparecer por otros motivos.
+
+En Windows hay quince secciones. Se registran programas y canales abiertos, ventanas excluidas de la captura, nombres de la caché DNS, ejecutables y JAR del perfil y de la raíz de las unidades. También se consultan servicios, eventos, tareas, controladores, categorías del historial de PowerShell, grabadores y máquinas virtuales. Los registros de ejecución y el diario de cambios de C: pueden incluir nombres y rutas de otras cuentas del equipo.
+
+Con el permiso de memoria, Windows revisa módulos, hilos y regiones de Minecraft, rastros de JAR y programas con acceso de escritura al juego. La memoria puede contener datos privados. Se guardan resultados técnicos como rutas, módulos y recuentos, sin guardar conversaciones ni volcados.
 
 ## Ghost clients en Windows
 
@@ -80,7 +95,7 @@ Cada hallazgo trae nivel, hora, ruta y la fuente de donde salió. Para cada arch
 
 <img src="assets/detalle.svg" width="100%" alt="Detalle de un hallazgo: el cargador ya no está en su ruta y hay una copia en Descargas">
 
-Solo lee. No escribe en otros procesos, no instala nada, no toca Defender y no recoge documentos, fotos, chats ni datos del navegador.
+La revisión es de solo lectura. No instala nada, no modifica Defender ni busca contraseñas, documentos, fotos o conversaciones. El informe incluye el nombre del equipo, rutas y horas. Se queda en el equipo hasta que decidas compartirlo.
 
 ## Carpetas
 

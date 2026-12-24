@@ -357,6 +357,16 @@ func (p *pantalla) cuerpo() []fila {
 		}
 	case p.vista == 0:
 		l = append(l, filas(partir(estatusResultado(r).Render("RESULTADO · "+r.TituloVeredicto()), max(20, p.ancho)), "", "")...)
+		for _, b := range r.Datos {
+			if b.Seccion == "JARS" {
+				for _, linea := range b.Lineas {
+					if strings.HasPrefix(linea, "Perfil · ") {
+						l = append(l, filas(partir(estTenue.Render(linea), max(20, p.ancho)), "", "")...)
+						break
+					}
+				}
+			}
+		}
 		l = append(l, fila{})
 		if len(r.Archivos) > 0 {
 			l = append(l, fila{texto: estTenue.Render(fmt.Sprintf("ARCHIVOS: %d · ver «archivos y avisos»", len(r.Archivos)))})
