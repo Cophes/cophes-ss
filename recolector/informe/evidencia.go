@@ -354,25 +354,36 @@ func (a *analisis) cambios() {
 	}
 }
 
-// inventario: mods identificados, con o sin firma.
+// prefijoSHA: líneas de datos que sólo salen en el informe de texto.
+const prefijoSHA = "    SHA-256 · "
+
+// inventario: mods identificados, con o sin firma, agrupados por carpeta.
 func (a *analisis) inventario() {
 	for i := range a.r.Datos {
 		b := &a.r.Datos[i]
 		if b.Seccion != "JARS" {
 			continue
 		}
+		var orden []string
+		grupos := map[string][]string{}
 		for _, j := range a.ordenJars {
 			if len(j.Mods) == 0 {
 				continue
 			}
 			tipo, _ := j.uso()
-			b.Lineas = append(b.Lineas, tipo+" · "+j.Ruta)
+			g := tipo + " · " + dir(j.Ruta)
+			if grupos[g] == nil {
+				orden = append(orden, g)
+			}
 			for _, m := range j.Mods {
-				b.Lineas = append(b.Lineas, fmt.Sprintf("  %s %s · ID %s · %s", m.Nombre, m.Version, m.ID, m.Cargador))
+				grupos[g] = append(grupos[g], "  "+pad(m.Nombre+" "+m.Version, 42)+"  "+pad("ID "+m.ID+" · "+m.Cargador, 34)+"  "+base(j.Ruta))
 			}
 			if j.SHA256 != "" {
-				b.Lineas = append(b.Lineas, "  SHA-256 · "+j.SHA256)
+				grupos[g] = append(grupos[g], prefijoSHA+j.SHA256)
 			}
+		}
+		for _, g := range orden {
+			b.Lineas = append(append(b.Lineas, "", g), grupos[g]...)
 		}
 	}
 }

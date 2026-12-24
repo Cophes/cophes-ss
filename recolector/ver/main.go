@@ -44,5 +44,5 @@ func ver(ruta, rutaFirmas string, texto bool) error {
 		fmt.Print(informe.Texto(r))
 		return nil
 	}
-	return informe.Mostrar(r, ruta)
+	return informe.Mostrar(r, b, f, ruta)
 }

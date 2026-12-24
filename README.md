@@ -74,6 +74,8 @@ Un ghost client está hecho para pasar una SS revisada a mano: no tiene menú vi
 
 El análisis se hace en el momento con reglas generales y firmas de clientes conocidos. El informe completo queda en `SS-<fecha>.json.gz`. Al usar los comandos de arriba, Windows lo guarda en la carpeta Cophes-SS del escritorio y Linux en el directorio actual.
 
+En la pantalla de resultados, un clic sobre una ruta la copia y el clic derecho abre su carpeta. El botón de abajo, o la tecla `c`, copia el informe para pegarlo.
+
 Cada hallazgo trae nivel, hora, ruta y la fuente de donde salió. Para cada archivo marcado dice si sigue en su sitio y dónde más aparece: copias con el mismo nombre, otras carpetas desde donde se ejecutó y lo que el diario USN registró como renombrado o movido.
 
 <img src="assets/detalle.svg" width="100%" alt="Detalle de un hallazgo: el cargador ya no está en su ruta y hay una copia en Descargas">

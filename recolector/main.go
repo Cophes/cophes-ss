@@ -21,7 +21,7 @@ import (
 	"mcss/recolector/informe"
 )
 
-const version = "0.9.0"
+const version = "0.9.1"
 
 type paso struct {
 	nombre, que string
@@ -34,6 +34,9 @@ const (
 	rojo     = "\x1b[31m"
 	tenue    = "\x1b[2m"
 	normal   = "\x1b[0m"
+
+	// pantallaEntera: quita la región de desplazamiento y deja el cursor en su sitio.
+	pantallaEntera = "\x1b7\x1b[r\x1b8"
 )
 
 // Hallazgo es una linea de una seccion. Nivel: "ALTA", "MEDIA", "ok", "" (dato) o "NC" (no se pudo comprobar).
@@ -88,6 +91,9 @@ func main() {
 	}
 	activarColor()
 	consola = informe.EsConsola()
+	if consola {
+		fmt.Print(pantallaEntera)
+	}
 	if *abrir != "" {
 		b, err := informe.Abrir(*abrir)
 		if err == nil {
@@ -205,7 +211,7 @@ func resultados(b []byte, ruta string, registro bool) error {
 		fmt.Print("\n" + informe.Texto(r))
 		return errRegistro
 	}
-	return errors.Join(errRegistro, informe.Mostrar(r, ruta))
+	return errors.Join(errRegistro, informe.Mostrar(r, b, firmas, ruta))
 }
 
 // progreso escribe una linea por seccion; mientras trabaja, la linea gira y cuenta los segundos.

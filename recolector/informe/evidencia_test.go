@@ -105,6 +105,10 @@ func TestDetalleJar(t *testing.T) {
 			t.Error(dato)
 		}
 	}
+	p := &pantalla{r: r, vista: 3, ancho: 120, alto: 40}
+	if v := p.View(); !strings.Contains(v, "En disco · C:") || !strings.Contains(v, "a.jar") || strings.Contains(v, hash) {
+		t.Errorf("vista de datos:\n%s", v)
+	}
 }
 
 func TestRegistroAnterior(t *testing.T) {

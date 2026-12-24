@@ -1,9 +1,13 @@
 package informe
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -18,7 +22,16 @@ var (
 	estTenue    = lipgloss.NewStyle().Faint(true)
 	estNegrita  = lipgloss.NewStyle().Bold(true)
 	estVista    = lipgloss.NewStyle().Bold(true).Underline(true)
+	estRuta     = lipgloss.NewStyle().Underline(true)
+	estBoton    = lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Bold(true).Reverse(true)
 	vistas      = []string{"hallazgos", "archivos y avisos", "línea de tiempo", "datos"}
+)
+
+const (
+	filaMenu   = 6
+	filaCuerpo = 8
+	separador  = " · "
+	boton      = " COPIAR INFORME "
 )
 
 func color(nivel string) lipgloss.Style {
@@ -40,12 +53,56 @@ type pantalla struct {
 	detalle     bool
 	ancho, alto int
 	aviso       string
+	paraPegar   func() string
+	copiar      func(string) error
+	abrir       func(string) error
+}
+
+// fila: línea visible, el dato que copia, la ruta que abre y el hallazgo que muestra (desde 1).
+type fila struct {
+	texto, copia, ruta string
+	hallazgo           int
+}
+
+func filas(textos []string, copia, ruta string) []fila {
+	l := make([]fila, len(textos))
+	for i, t := range textos {
+		l[i] = fila{texto: t, copia: copia, ruta: ruta}
+	}
+	return l
 }
 
 // Mostrar abre la pantalla de resultados hasta que el usuario pulsa q.
-func Mostrar(r *Resultado, rutaJSON string) error {
-	_, err := tea.NewProgram(&pantalla{r: r, rutaJSON: rutaJSON}, tea.WithAltScreen()).Run()
+func Mostrar(r *Resultado, datos []byte, firmas *Firmas, rutaJSON string) error {
+	p := &pantalla{r: r, rutaJSON: rutaJSON, copiar: copiar, abrir: abrirCarpeta,
+		paraPegar: func() string { return textoParaPegar(r, datos, firmas) }}
+	_, err := tea.NewProgram(p, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	return err
+}
+
+// textoParaPegar: el informe con los datos resumidos, los ID de mods y el registro técnico sin la lista de JAR.
+func textoParaPegar(r *Resultado, datos []byte, firmas *Firmas) string {
+	t := texto(r, 30) + "\nREGISTRO TÉCNICO\n"
+	var s registroSalida
+	b, err := Registro(datos, firmas)
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	if err != nil {
+		return t + "no disponible: " + err.Error() + "\n"
+	}
+	var ids []string
+	for _, j := range s.Observaciones.Jars {
+		if j.Contenedor == "" {
+			for _, m := range j.Mods {
+				ids = append(ids, m.ID)
+			}
+		}
+	}
+	slices.Sort(ids)
+	s.Observaciones.Jars = nil
+	b, _ = json.Marshal(s)
+	return t + "mods: " + strings.Join(slices.Compact(ids), ", ") + "\n" + string(b) + "\n"
 }
 
 // EsConsola: la salida es una consola interactiva (no un archivo ni una tuberia).
@@ -60,6 +117,15 @@ func (p *pantalla) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.ancho, p.alto = m.Width, m.Height
+	case tea.MouseMsg:
+		switch {
+		case m.Button == tea.MouseButtonWheelUp:
+			p.mover(-3)
+		case m.Button == tea.MouseButtonWheelDown:
+			p.mover(3)
+		case m.Action == tea.MouseActionPress:
+			p.clic(m.X, m.Y, m.Button)
+		}
 	case tea.KeyMsg:
 		p.aviso = ""
 		switch m.String() {
@@ -68,9 +134,9 @@ func (p *pantalla) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc", "backspace":
 			p.detalle, p.desp = false, 0
 		case "tab", "right":
-			p.vista, p.detalle, p.desp = (p.vista+1)%len(vistas), false, 0
+			p.ver((p.vista + 1) % len(vistas))
 		case "shift+tab", "left":
-			p.vista, p.detalle, p.desp = (p.vista+len(vistas)-1)%len(vistas), false, 0
+			p.ver((p.vista + len(vistas) - 1) % len(vistas))
 		case "up", "k":
 			p.mover(-1)
 		case "down", "j":
@@ -83,11 +149,87 @@ func (p *pantalla) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if p.vista == 0 && !p.detalle && len(p.r.Hallazgos) > 0 {
 				p.detalle, p.desp = true, 0
 			}
+		case "c":
+			p.copiarInforme()
 		case "e":
 			p.exportar()
 		}
 	}
 	return p, nil
+}
+
+func (p *pantalla) ver(vista int) { p.vista, p.detalle, p.desp = vista, false, 0 }
+
+// clic: izquierdo elige vista o hallazgo y copia el dato; derecho abre la carpeta de la ruta.
+func (p *pantalla) clic(x, y int, b tea.MouseButton) {
+	p.aviso = ""
+	h := p.altoCuerpo()
+	y += max(0, h+10-p.alto) // filas de arriba que no caben en la consola
+	izquierdo := b == tea.MouseButtonLeft
+	switch {
+	case izquierdo && y == filaMenu && lipgloss.Width(strings.Join(vistas, separador)) <= p.ancho:
+		for i, v := range vistas {
+			w := lipgloss.Width(v)
+			if x >= 0 && x < w {
+				p.ver(i)
+				return
+			}
+			x -= w + lipgloss.Width(separador)
+		}
+	case izquierdo && y == filaCuerpo+h && x < lipgloss.Width(boton):
+		p.copiarInforme()
+	case y >= filaCuerpo && y < filaCuerpo+h:
+		lineas := p.cuerpo()
+		i := p.desde(lineas) + y - filaCuerpo
+		if i >= len(lineas) {
+			return
+		}
+		f := lineas[i]
+		switch {
+		case izquierdo && f.hallazgo > 0:
+			p.sel, p.detalle, p.desp = f.hallazgo-1, true, 0
+		case izquierdo && f.copia != "":
+			dato := sinControl(f.copia, "")
+			p.avisar(p.copiar(dato), "copiado: "+dato)
+		case b == tea.MouseButtonRight && f.ruta != "":
+			p.avisar(p.abrir(f.ruta), "carpeta abierta: "+f.ruta)
+		}
+	}
+}
+
+func (p *pantalla) copiarInforme() {
+	p.avisar(p.copiar(sinControl(p.paraPegar(), "\n")), "informe copiado · ya se puede pegar")
+}
+
+func (p *pantalla) avisar(err error, bien string) {
+	p.aviso = estVerde.Render(bien)
+	if err != nil {
+		p.aviso = estAmarillo.Render(err.Error())
+	}
+}
+
+// sinControl cambia por espacios los caracteres de control, salvo los indicados.
+func sinControl(s, salvo string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !strings.ContainsRune(salvo, r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// carpetaExistente: la carpeta más cercana a la ruta que sigue en el disco.
+func carpetaExistente(ruta string) string {
+	for {
+		if st, err := os.Stat(ruta); err == nil && st.IsDir() {
+			return ruta
+		}
+		arriba := filepath.Dir(ruta)
+		if arriba == ruta {
+			return ""
+		}
+		ruta = arriba
+	}
 }
 
 func (p *pantalla) mover(n int) {
@@ -120,6 +262,18 @@ func (p *pantalla) exportar() {
 // altoCuerpo: filas libres entre la cabecera y el pie.
 func (p *pantalla) altoCuerpo() int { return max(3, p.alto-10) }
 
+// desde: primera línea visible del cuerpo.
+func (p *pantalla) desde(lineas []fila) int {
+	if p.vista == 0 && !p.detalle {
+		for i, f := range lineas {
+			if f.hallazgo == p.sel+1 {
+				return max(0, i+2-p.altoCuerpo())
+			}
+		}
+	}
+	return p.desp
+}
+
 func (p *pantalla) View() string {
 	var b strings.Builder
 	cab := p.r.Cabecera()
@@ -132,7 +286,7 @@ func (p *pantalla) View() string {
 	var menu strings.Builder
 	for i, v := range vistas {
 		if i > 0 {
-			menu.WriteString(estTenue.Render(" · "))
+			menu.WriteString(estTenue.Render(separador))
 		}
 		if i == p.vista {
 			menu.WriteString(estVista.Render(v))
@@ -147,29 +301,29 @@ func (p *pantalla) View() string {
 	}
 	b.WriteString("\n\n")
 
-	lineas, desde := p.cuerpo(), p.desp
-	h := p.altoCuerpo()
-	if p.vista == 0 && !p.detalle {
-		desde = max(0, p.sel+p.primeraFila()+2-h)
-	}
-	for i := 0; i < h; i++ {
+	lineas := p.cuerpo()
+	desde := p.desde(lineas)
+	for i := 0; i < p.altoCuerpo(); i++ {
 		if desde+i < len(lineas) {
-			b.WriteString(p.corta(lineas[desde+i]))
+			b.WriteString(p.corta(lineas[desde+i].texto))
 		}
 		b.WriteString("\n")
 	}
 
-	pie := "↑↓ mover · enter detalle · tab vista · e exportar · q salir"
+	pie := "clic detalle · ↑↓ mover · tab vista · e guardar txt · q salir"
 	switch {
 	case p.detalle:
-		pie = "↑↓ desplazar · esc volver · tab vista · e exportar · q salir"
+		pie = "clic copia · clic derecho abre carpeta · esc volver · e guardar txt · q salir"
+	case p.vista == 1:
+		pie = "clic copia · clic derecho abre carpeta · tab vista · e guardar txt · q salir"
 	case p.vista != 0:
-		pie = "↑↓ desplazar · tab vista · e exportar · q salir"
+		pie = "clic copia · ↑↓ desplazar · tab vista · e guardar txt · q salir"
 	}
 	if p.aviso != "" {
 		pie = p.aviso
 	}
-	b.WriteString("\n" + p.corta(estTenue.Render(pie)))
+	b.WriteString(p.corta(estBoton.Render(boton)+estTenue.Render("  clic aquí o tecla c")) + "\n")
+	b.WriteString(p.corta(estTenue.Render(pie)))
 	return b.String()
 }
 
@@ -178,54 +332,58 @@ func (p *pantalla) corta(s string) string {
 }
 
 // cuerpo: las filas de la vista actual, ya con color.
-func (p *pantalla) cuerpo() []string {
+func (p *pantalla) cuerpo() []fila {
 	r := p.r
-	var l []string
+	var l []fila
 	switch {
 	case p.vista == 0 && p.detalle:
 		h := r.Hallazgos[p.sel]
-		l = append(l, color(h.Nivel).Render("PRIORIDAD "+h.Nivel))
-		l = append(l, partir(estNegrita.Render(h.Titulo), max(20, p.ancho))...)
-		l = append(l, "")
+		l = append(l, fila{texto: color(h.Nivel).Render("PRIORIDAD " + h.Nivel)})
+		l = append(l, filas(partir(estNegrita.Render(h.Titulo), max(20, p.ancho)), h.Titulo, "")...)
+		l = append(l, fila{})
 		ancho := max(10, p.ancho-12)
 		for _, d := range r.Detalle(h) {
-			for i, x := range strings.Split(lipgloss.NewStyle().Width(ancho).Render(d[1]), "\n") {
+			valor, copia := d[1], d[1]
+			if d[2] != "" {
+				valor, copia = strings.Replace(d[1], d[2], estRuta.Render(d[2]), 1), d[2]
+			}
+			for i, x := range partir(valor, ancho) {
 				et := ""
 				if i == 0 {
 					et = d[0]
 				}
-				l = append(l, estNegrita.Render(pad(et, 10))+"  "+x)
+				l = append(l, fila{texto: estNegrita.Render(pad(et, 10)) + "  " + x, copia: copia, ruta: d[2]})
 			}
 		}
 	case p.vista == 0:
-		l = append(l, partir(estatusResultado(r).Render("RESULTADO · "+r.TituloVeredicto()), max(20, p.ancho))...)
-		l = append(l, "")
+		l = append(l, filas(partir(estatusResultado(r).Render("RESULTADO · "+r.TituloVeredicto()), max(20, p.ancho)), "", "")...)
+		l = append(l, fila{})
 		if len(r.Archivos) > 0 {
-			l = append(l, estTenue.Render(fmt.Sprintf("ARCHIVOS: %d · ver «archivos y avisos»", len(r.Archivos))))
+			l = append(l, fila{texto: estTenue.Render(fmt.Sprintf("ARCHIVOS: %d · ver «archivos y avisos»", len(r.Archivos)))})
 		}
 		if len(r.Hallazgos) == 0 {
-			l = append(l, estTenue.Render("No se registraron hallazgos en las secciones disponibles."))
+			l = append(l, fila{texto: estTenue.Render("No se registraron hallazgos en las secciones disponibles.")})
 		}
 		for i, h := range r.Hallazgos {
-			fila := fmt.Sprintf("%s %s  %s", map[bool]string{true: "›", false: " "}[i == p.sel], color(h.Nivel).Render(pad(h.Nivel, 5)), h.Titulo)
+			t := fmt.Sprintf("%s %s  %s", map[bool]string{true: "›", false: " "}[i == p.sel], color(h.Nivel).Render(pad(h.Nivel, 5)), h.Titulo)
 			if i == p.sel {
-				fila = estNegrita.Render(fila)
+				t = estNegrita.Render(t)
 			}
-			l = append(l, fila)
+			l = append(l, fila{texto: t, hallazgo: i + 1})
 		}
 	case p.vista == 1:
 		l = append(l, bloqueArchivos(r, p.ancho)...)
 		if len(r.NoComprobado) > 0 {
 			if len(r.Archivos) > 0 {
-				l = append(l, "")
+				l = append(l, fila{})
 			}
-			l = append(l, estNegrita.Render("AVISOS"))
+			l = append(l, fila{texto: estNegrita.Render("AVISOS")})
 			for _, n := range r.NoComprobado {
-				l = append(l, partir(estAmarillo.Render("  "+n), max(20, p.ancho))...)
+				l = append(l, filas(partir(estAmarillo.Render("  "+n), max(20, p.ancho)), n, "")...)
 			}
 		}
 		if len(r.Archivos) == 0 && len(r.NoComprobado) == 0 {
-			l = append(l, estTenue.Render("No hay archivos asociados ni avisos."))
+			l = append(l, fila{texto: estTenue.Render("No hay archivos asociados ni avisos.")})
 		}
 	case p.vista == 2:
 		for _, e := range r.Linea {
@@ -233,7 +391,8 @@ func (p *pantalla) cuerpo() []string {
 			if e.Texto == "SS iniciada" {
 				t = estNegrita.Render(t)
 			}
-			l = append(l, fmt.Sprintf("%14s  %s  %s", horaDia(e.Hora, r.Inicio), color(e.Nivel).Render(pad(e.Nivel, 5)), color(e.Nivel).Render(t)))
+			l = append(l, fila{texto: fmt.Sprintf("%14s  %s  %s", horaDia(e.Hora, r.Inicio), color(e.Nivel).Render(pad(e.Nivel, 5)), color(e.Nivel).Render(t)),
+				copia: horaDia(e.Hora, r.Inicio) + "  " + e.Texto})
 		}
 	default:
 		for _, s := range r.Datos {
@@ -241,36 +400,39 @@ func (p *pantalla) cuerpo() []string {
 			if s.Estado != "ok" {
 				est = estAmarillo
 			}
-			l = append(l, estNegrita.Render(s.Seccion)+"  "+est.Render(estadoLectura(s.Estado))+estTenue.Render(fmt.Sprintf("  %.1f s", float64(s.Ms)/1000)))
+			l = append(l, fila{texto: estNegrita.Render(s.Seccion) + "  " + est.Render(estadoLectura(s.Estado)) + estTenue.Render(fmt.Sprintf("  %.1f s", float64(s.Ms)/1000))})
 			for _, x := range s.Lineas {
+				if strings.HasPrefix(x, prefijoSHA) {
+					continue
+				}
 				if lipgloss.Width(x)+2 > p.ancho {
-					l = append(l, partir("  "+x, max(20, p.ancho-1))...)
+					l = append(l, filas(partir("  "+x, max(20, p.ancho-1)), x, "")...)
 				} else {
-					l = append(l, "  "+x)
+					l = append(l, fila{texto: "  " + x, copia: x})
 				}
 			}
-			l = append(l, "")
+			l = append(l, fila{})
 		}
 	}
 	return l
 }
 
 // bloqueArchivos: resumen de archivo, motivo y ruta.
-func bloqueArchivos(r *Resultado, anchoPantalla int) []string {
+func bloqueArchivos(r *Resultado, anchoPantalla int) []fila {
 	if len(r.Archivos) == 0 {
 		return nil
 	}
-	l := []string{estNegrita.Render("ARCHIVOS · prioridad de revisión")}
+	l := []fila{{texto: estNegrita.Render("ARCHIVOS · prioridad de revisión")}}
 	for _, x := range r.Archivos {
 		tipo, nombre, motivo := x.camposArchivo()
 		ancho := max(20, anchoPantalla-2)
 		encabezado := fmt.Sprintf("  %s  %s · %s", color(x.Nivel).Render(pad(x.Nivel, 5)), estNegrita.Render(tipo), estNegrita.Render(nombre))
-		l = append(l, partir(encabezado, ancho)...)
+		l = append(l, filas(partir(encabezado, ancho), x.Ruta, x.Ruta)...)
 		if motivo != "" {
-			l = append(l, partir(estTenue.Render("    Motivo: ")+motivo, ancho)...)
+			l = append(l, filas(partir(estTenue.Render("    Motivo: ")+motivo, ancho), motivo, x.Ruta)...)
 		}
-		l = append(l, partir(estTenue.Render("    Ruta: ")+x.Ruta+estTenue.Render(x.Nota()), ancho)...)
-		l = append(l, "")
+		l = append(l, filas(partir(estTenue.Render("    Ruta: ")+estRuta.Render(x.Ruta)+estTenue.Render(x.Nota()), ancho), x.Ruta, x.Ruta)...)
+		l = append(l, fila{})
 	}
 	return l
 }
@@ -284,15 +446,6 @@ func estatusResultado(r *Resultado) lipgloss.Style {
 
 func partir(s string, ancho int) []string {
 	return strings.Split(lipgloss.NewStyle().Width(ancho).Render(s), "\n")
-}
-
-// primeraFila: linea del cuerpo donde empieza la lista de hallazgos.
-func (p *pantalla) primeraFila() int {
-	filas := len(partir(estatusResultado(p.r).Render("RESULTADO · "+p.r.TituloVeredicto()), max(20, p.ancho))) + 1
-	if len(p.r.Archivos) > 0 {
-		filas++
-	}
-	return filas
 }
 
 func pad(s string, n int) string {

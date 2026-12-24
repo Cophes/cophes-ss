@@ -1,6 +1,7 @@
 package informe
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -247,6 +248,72 @@ func TestPantalla(t *testing.T) {
 	}
 	if _, err := os.Stat(strings.TrimSuffix(p.rutaJSON, ".json.gz") + ".txt"); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestClics busca cada texto en la pantalla y pulsa encima, también con una consola baja.
+func TestClics(t *testing.T) {
+	datos := bytes.Replace(casoCargador(), []byte(`"secciones":[`), []byte(`"secciones":[{"nombre":"JARS","estado":"ok","datos":[{"sha256":"`+strings.Repeat("ab", 32)+`","clases":9,"mods":[{"id":"modx","cargador":"fabric"}]}]},`), 1)
+	r, err := Analizar(datos, firmasX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alto := range []int{40, 11} {
+		var copiado, abierto string
+		p := &pantalla{r: r, paraPegar: func() string { return textoParaPegar(r, datos, firmasX) },
+			copiar: func(s string) error { copiado = s; return nil }, abrir: func(s string) error { abierto = s; return nil }}
+		p.Update(tea.WindowSizeMsg{Width: 120, Height: alto})
+		pulsar := func(texto string, b tea.MouseButton) {
+			t.Helper()
+			filas := strings.Split(ansi.Strip(p.View()), "\n")
+			filas = filas[max(0, len(filas)-alto):]
+			for y, f := range filas {
+				if i := strings.Index(f, texto); i >= 0 {
+					p.Update(tea.MouseMsg{X: ansi.StringWidth(f[:i]), Y: y, Button: b, Action: tea.MouseActionPress})
+					return
+				}
+			}
+			t.Fatalf("alto %d: no se ve %q\n%s", alto, texto, strings.Join(filas, "\n"))
+		}
+		pulsar("› ", tea.MouseButtonLeft)
+		if !p.detalle || p.sel != 0 {
+			t.Fatalf("alto %d: el clic no abrió el hallazgo", alto)
+		}
+		if alto == 40 {
+			pulsar("mismo nombre en", tea.MouseButtonLeft)
+			if copiado != `C:\Users\Jugador\Downloads\tools\cargador.exe` {
+				t.Errorf("copia con otro nombre: %q", copiado)
+			}
+		}
+		p.Update(tea.KeyMsg{Type: tea.KeyTab})
+		ruta := r.Archivos[0].Ruta
+		pulsar(base(ruta), tea.MouseButtonLeft)
+		pulsar(base(ruta), tea.MouseButtonRight)
+		if copiado != ruta || abierto != ruta {
+			t.Errorf("alto %d: copiado %q, abierto %q, se esperaba %q", alto, copiado, abierto, ruta)
+		}
+		pulsar("COPIAR INFORME", tea.MouseButtonLeft)
+		if !strings.Contains(copiado, ruta) || !strings.Contains(copiado, "REGISTRO TÉCNICO\nmods: modx\n{") {
+			t.Errorf("alto %d: informe incompleto\n%s", alto, copiado)
+		}
+		if alto == 40 {
+			pulsar("línea de tiempo", tea.MouseButtonLeft)
+			if p.vista != 2 {
+				t.Errorf("el clic en el menú dejó la vista %d", p.vista)
+			}
+		}
+	}
+	for frase, ruta := range map[string]string{
+		`mismo nombre ejecutado desde E:\X a b\C.EXE (último 17:18:22)`: `E:\X a b\C.EXE`,
+		`movido de C:\a a D:\b (17:00:00)`:                              `D:\b`,
+		`mismo nombre en /home/x/mod (1).jar`:                           `/home/x/mod (1).jar`,
+	} {
+		if m := reRutaEnTexto.FindStringSubmatch(frase); m == nil || m[1] != ruta {
+			t.Errorf("%q: %q", frase, m)
+		}
+	}
+	if s := sinControl("a\nb\x1b[2Jc", ""); s != "a b [2Jc" {
+		t.Errorf("control sin quitar: %q", s)
 	}
 }
 

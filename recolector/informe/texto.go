@@ -2,6 +2,8 @@ package informe
 
 import (
 	"fmt"
+	"math"
+	"regexp"
 	"strings"
 )
 
@@ -58,17 +60,20 @@ func estadoLectura(estado string) string {
 	}
 }
 
-// Detalle: pares etiqueta/valor del detalle de un hallazgo.
-func (r *Resultado) Detalle(h Hallazgo) [][2]string {
-	var d [][2]string
+// reRutaEnTexto: la ruta de una frase como «mismo nombre en C:\x.jar (último 17:18)».
+var reRutaEnTexto = regexp.MustCompile(` (?:desde|en|a) ((?:[A-Za-z]:\\|/).*?)(?: \([^()]*\))?$`)
+
+// Detalle: etiqueta, valor y ruta (si es un archivo) de cada dato de un hallazgo.
+func (r *Resultado) Detalle(h Hallazgo) [][3]string {
+	var d [][3]string
 	if h.Tipo != "" {
-		d = append(d, [2]string{"Tipo", h.Tipo})
+		d = append(d, [3]string{"Tipo", h.Tipo})
 	}
 	if h.Que != "" && h.Que != h.Titulo {
-		d = append(d, [2]string{"Evidencia", h.Que})
+		d = append(d, [3]string{"Evidencia", h.Que})
 	}
 	if !h.Hora.IsZero() {
-		d = append(d, [2]string{"Cuándo", fmt.Sprintf("%s · %s", horaDia(h.Hora, r.Inicio), antesDe(h.Hora, r.Inicio))})
+		d = append(d, [3]string{"Cuándo", fmt.Sprintf("%s · %s", horaDia(h.Hora, r.Inicio), antesDe(h.Hora, r.Inicio))})
 	}
 	otrasVistas := map[string]bool{}
 	primeraOtra := true
@@ -76,13 +81,10 @@ func (r *Resultado) Detalle(h Hallazgo) [][2]string {
 		et := map[bool]string{true: "Dónde"}[i == 0]
 		ar := r.archivo(x)
 		if ar == nil {
-			d = append(d, [2]string{et, x})
+			d = append(d, [3]string{et, x, x})
 			continue
 		}
-		if ar.Estado != "" {
-			x += " · " + ar.Estado
-		}
-		d = append(d, [2]string{et, x})
+		d = append(d, [3]string{et, x + ar.Nota(), x})
 		for _, otra := range ar.Otras {
 			if otrasVistas[otra] {
 				continue
@@ -92,14 +94,18 @@ func (r *Resultado) Detalle(h Hallazgo) [][2]string {
 			if primeraOtra {
 				etOtra, primeraOtra = "Otras", false
 			}
-			d = append(d, [2]string{etOtra, otra})
+			var ruta string
+			if m := reRutaEnTexto.FindStringSubmatch(otra); m != nil {
+				ruta = m[1]
+			}
+			d = append(d, [3]string{etOtra, otra, ruta})
 		}
 	}
 	if h.Limite != "" {
-		d = append(d, [2]string{"Límite", h.Limite})
+		d = append(d, [3]string{"Límite", h.Limite})
 	}
 	for i, x := range h.Prueba {
-		d = append(d, [2]string{map[bool]string{true: "Fuente"}[i == 0], x})
+		d = append(d, [3]string{map[bool]string{true: "Fuente"}[i == 0], x})
 	}
 	return d
 }
@@ -135,7 +141,10 @@ func (x Archivo) camposArchivo() (tipo, nombre, motivo string) {
 }
 
 // Texto: el informe completo en texto plano.
-func Texto(r *Resultado) string {
+func Texto(r *Resultado) string { return texto(r, math.MaxInt) }
+
+// texto limita las líneas de datos de cada sección.
+func texto(r *Resultado, maxDatos int) string {
 	var b strings.Builder
 	p := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
 	for _, l := range r.Cabecera() {
@@ -180,7 +189,11 @@ func Texto(r *Resultado) string {
 	p("\nDATOS")
 	for _, s := range r.Datos {
 		p("\n%s (%s, %.1f s)", s.Seccion, estadoLectura(s.Estado), float64(s.Ms)/1000)
-		for _, l := range s.Lineas {
+		for i, l := range s.Lineas {
+			if i == maxDatos {
+				p("  … %d líneas más en el archivo", len(s.Lineas)-i)
+				break
+			}
 			p("  %s", l)
 		}
 	}
